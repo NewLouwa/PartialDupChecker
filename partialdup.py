@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.2.0"
+VERSION = "0.14.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -419,7 +419,11 @@ def _spawn_worker(server_connection, kind="video"):
 # Scan status helpers
 # --------------------------------------------------------------------------- #
 def _set_status(conn, **fields):
-    st = _meta_get(conn, "scan_status", {}) or {}
+    if fields.get("phase") in {"enumerating", "img-enumerate", "starting", "img-starting", "reset"}:
+        scope = "images" if fields["phase"].startswith("img-") else "video"
+        st = {"started_at": time.time(), "scope": scope, "errors": 0}
+    else:
+        st = _meta_get(conn, "scan_status", {}) or {}
     st.update(fields)
     st["updated_at"] = time.time()
     _meta_set(conn, "scan_status", st)
@@ -679,65 +683,68 @@ def _index_scene(conn, scene, pass_kind, cfg, server_connection, ffmpeg):
 # --------------------------------------------------------------------------- #
 # Matching: candidate retrieval → alignment → 3-level classification
 # --------------------------------------------------------------------------- #
-def _candidate_pairs(seg_by_scene, cfg):
-    """Shortlist scene pairs that share enough band-matching segments.
+def _candidate_pairs(seg_by_scene, cfg, progress=None):
+    """Count distinct lower-scene segment hits without storing all scene pairs.
 
-    Uses an LSH band bucket map: segments landing in the same (band_no, band_val)
-    bucket are near-duplicates. Over-popular buckets (blank/black frames) are
-    skipped as non-discriminative. Recall need only surface the *pair* — exact
-    matched segments are recovered later by direct-Hamming alignment.
+    Keep only bounded buckets and K best partners per scene. A bucket that
+    overflows can never become eligible again. Rank breaks equal-score ties
+    in first-shared-bucket order, then by scene ID.
     """
-    from collections import defaultdict
+    import heapq
+    from collections import Counter, defaultdict
 
-    band_count = cfg["band_count"]
-    max_bucket = cfg["max_bucket"]
-    buckets = defaultdict(list)
-    for sid, segs in seg_by_scene.items():
-        for idx, _t, h in segs:
-            for b, bv in enumerate(_bands(h, band_count)):
-                buckets[(b, bv)].append((sid, idx))
+    bands, limit = cfg["band_count"], cfg["max_bucket"]
+    buckets = {}
+    total = len(seg_by_scene)
+    for i, (sid, rows) in enumerate(seg_by_scene.items()):
+        if progress and i % 250 == 0:
+            progress(i, 2 * total)
+        for _, _, h in rows:
+            for key in enumerate(_bands(h, bands)):
+                entry = buckets.get(key)
+                if entry is None:
+                    buckets[key] = (len(buckets), [sid])
+                elif len(entry[1]) <= limit:
+                    entry[1].append(sid)
+    slim = {key: (rank, tuple(dict.fromkeys(ids)))
+            for key, (rank, ids) in buckets.items() if 1 < len(ids) <= limit}
+    del buckets
 
-    pair_hits = defaultdict(set)  # (lo, hi) -> set of lo-side seg idxs that matched
-    for members in buckets.values():
-        if len(members) > max_bucket or len(members) < 2:
-            continue
-        for a in range(len(members)):
-            sa, ia = members[a]
-            for c in range(a + 1, len(members)):
-                sc, ic = members[c]
-                if sa == sc:
-                    continue
-                if sa < sc:
-                    pair_hits[(sa, sc)].add(ia)
-                else:
-                    pair_hits[(sc, sa)].add(ic)
-    floor = cfg["min_candidate_segs"]
-    score = {p: len(h) for p, h in pair_hits.items() if len(h) >= floor}
-    if not score:
-        return []
-
-    # Bound the candidate set at scale (a large/repetitive library can otherwise
-    # produce hundreds of thousands of weak coincidental pairs). Keep, per scene,
-    # only its top-K partners by shared-segment count — real duplicates share many
-    # segments and survive; weak 1-bucket coincidences are dropped.
+    top = defaultdict(list)
     k = cfg["top_k_candidates"]
-    by_scene = defaultdict(list)
-    for (lo, hi), n in score.items():
-        by_scene[lo].append(((lo, hi), n))
-        by_scene[hi].append(((lo, hi), n))
-    keep = set()
-    for lst in by_scene.values():
-        lst.sort(key=lambda x: -x[1])
-        for pair, _n in lst[:k]:
-            keep.add(pair)
-
-    pairs = sorted(keep, key=lambda p: -score[p])  # strongest first
-    cap = cfg["max_candidate_pairs"]
-    if len(pairs) > cap:
-        _log(f"candidate pairs capped at {cap} (from {len(pairs)}) — raise "
-             f"max_candidate_pairs or min_candidate_segs to widen/narrow")
-        pairs = pairs[:cap]
-    return pairs
+    if k <= 0:
+        return []
+    for i, (sid, rows) in enumerate(seg_by_scene.items()):
+        if progress and i % 250 == 0:
+            progress(total + i, 2 * total)
+        score, first = Counter(), {}
+        for _, _, h in rows:
+            found = set()
+            for key in enumerate(_bands(h, bands)):
+                entry = slim.get(key)
+                if not entry:
+                    continue
+                rank, peers = entry
+                for other in peers:
+                    if other > sid:
+                        found.add(other)
+                        if rank < first.get(other, 1 << 62):
+                            first[other] = rank
+            score.update(found)
+        for other, n in score.items():
+            if n < cfg["min_candidate_segs"]:
+                continue
+            item = (n, -first[other], -sid, -other)
+            for x in (sid, other):
+                heap = top[x]
+                if len(heap) < k:
+                    heapq.heappush(heap, item)
+                elif item > heap[0]:
+                    heapq.heapreplace(heap, item)
+    if progress:
+        progress(2 * total, 2 * total)
+    ranked = {(-n, -a, -b) for heap in top.values() for n, _, a, b in heap}
+    return [(a, b) for _, a, b in sorted(ranked)[:cfg["max_candidate_pairs"]]]
 
 
 def _align_hashes(A, B, cfg):
@@ -904,13 +911,15 @@ def _match_pair(segs_x, segs_y, cfg):
     }
 
 
-def _load_segments(conn):
+def _load_segments(conn, active=None):
     """Load all indexed segments grouped by scene → {sid: [(idx, t, unsigned_hash)]}."""
     seg_by_scene = {}
     rows = conn.execute(
         "SELECT scene_id, idx, t_seconds, phash FROM segments ORDER BY scene_id, idx"
-    ).fetchall()
+    )
     for r in rows:
+        if active is not None and r["scene_id"] not in active:
+            continue
         seg_by_scene.setdefault(r["scene_id"], []).append(
             (r["idx"], r["t_seconds"], _s2u(r["phash"]))
         )
@@ -944,7 +953,7 @@ def _persist_group(conn, lo, hi, res):
     )
 
 
-def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None):
+def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None, active=None):
     """Find candidate pairs, align + classify, persist groups. Returns count.
 
     Scales to large libraries by NOT deep-decoding speculatively:
@@ -956,13 +965,12 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None):
     The old code deep-confirmed every candidate pair up front, which was O(pairs)
     ffmpeg decodes — infeasible at thousands of scenes.
     """
-    fast_segs = _load_segments(conn)
-    conn.execute("DELETE FROM groups")
-    conn.commit()
-    if len(fast_segs) < 2:
-        return 0
+    def report(done, total):
+        _set_status(conn, phase="shortlisting", shortlist_done=done, shortlist_total=total)
+        _progress(0.72 + 0.08 * done / max(1, total))
 
-    pairs = _candidate_pairs(fast_segs, cfg)
+    fast_segs = _load_segments(conn, active)
+    pairs = _candidate_pairs(fast_segs, cfg, report)
     hybrid = cfg.get("mode") == "hybrid" and bool(ffmpeg)
     # Hash space per scene ('fast' sprite vs 'deep' ffmpeg) — not directly
     # comparable, so same-space pairs are fast-classified; cross-space pairs are
@@ -977,6 +985,9 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None):
     hits = []   # [(lo, hi, fast_result)]
     cross = []  # cross-space pairs deferred to deep-confirm (hybrid)
     for i, (lo, hi) in enumerate(pairs):
+        if i and i % 1000 == 0:
+            _set_status(conn, pairs_done=i)
+            _progress(0.80 + 0.12 * i / total)
         if modes.get(lo) != modes.get(hi):
             if hybrid:
                 cross.append((lo, hi))
@@ -984,8 +995,7 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None):
         res = _match_pair(fast_segs[lo], fast_segs[hi], cfg)
         if res:
             hits.append((lo, hi, res))
-        if (i + 1) % 2000 == 0:
-            _set_status(conn, pairs_done=i + 1)
+    _progress(0.92)
     _set_status(conn, pairs_done=total)
     _log(f"fast-classify: {len(hits)} hits, {len(cross)} cross-space deferred")
 
@@ -1006,6 +1016,7 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None):
                    sorted(hits, key=lambda x: -x[2]["confidence"])]
         dropped = max(0, len(cross) - cfg["max_deep_pairs"])
         todo = ordered + cross[: cfg["max_deep_pairs"]]
+        _set_status(conn, confirm_total=len(todo), confirmed=0)
         confirmed = 0
         stopped = None
         for lo, hi in todo:
@@ -1027,16 +1038,21 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None):
                 else:
                     results.pop((lo, hi), None)  # deep ran, no match → drop
             confirmed += 1
-            if confirmed % 10 == 0:
+            if confirmed % 5 == 0 or confirmed == 1:
+                _progress(0.92 + 0.07 * confirmed / max(1, len(todo)))
                 _set_status(conn, confirmed=confirmed, deep_scenes=len(deep_cache))
+        _set_status(conn, confirmed=confirmed, deep_scenes=len(deep_cache),
+                    confirmation_stop=stopped, cross_dropped=dropped)
         if stopped or dropped:
             _log(f"deep-confirm bounded: confirmed={confirmed}, "
                  f"deep_scenes={len(deep_cache)}, stopped={stopped}, "
                  f"cross_dropped={dropped} (rest keep fast/sprite classification)")
 
-    for (lo, hi), res in results.items():
-        _persist_group(conn, lo, hi, res)
-    conn.commit()
+    # No commit between clearing the old snapshot and publishing the new one.
+    with conn:
+        conn.execute("DELETE FROM groups")
+        for (lo, hi), res in results.items():
+            _persist_group(conn, lo, hi, res)
     _log(f"matching: {len(results)} groups")
     return len(results)
 
@@ -1257,20 +1273,14 @@ def _scan_images(conn, server_connection, cfg):
     _progress(0.35)
     _log(f"images: {len(images)} with phash")
     if len(images) < 2:
+        with conn:
+            conn.execute("DELETE FROM image_groups")
+        _meta_set(conn, "image_summary", {"images": len(images), "dup_pairs": 0, "similar_clusters": 0})
         _set_status(conn, running=False, phase="done", finished_at=time.time(),
                     image_dups=0, similar_clusters=0, galleries_created=0)
         return
 
     dup_edges, nb_edges = _image_edges(images, cfg)
-
-    # 1) near-duplicate pairs -> keep-one-flag-rest (stored for the UI)
-    with conn:
-        conn.execute("DELETE FROM image_groups")
-        conn.executemany(
-            "INSERT INTO image_groups (image_a, image_b, distance, created_at) "
-            "VALUES (?,?,?,?)",
-            [(images[a]["id"], images[b]["id"], d, time.time()) for a, b, d in dup_edges],
-        )
 
     # 2) similar (non-identical) clusters -> Stash galleries
     if cfg["gallery_skip_in_gallery"]:
@@ -1292,6 +1302,15 @@ def _scan_images(conn, server_connection, cfg):
                 _log(f"gallery create failed: {ex}")
             if created % 10 == 0:
                 _set_status(conn, galleries_created=created)
+
+    # 1) near-duplicate pairs -> keep-one-flag-rest (stored for the UI)
+    with conn:
+        conn.execute("DELETE FROM image_groups")
+        conn.executemany(
+            "INSERT INTO image_groups (image_a, image_b, distance, created_at) "
+            "VALUES (?,?,?,?)",
+            [(images[a]["id"], images[b]["id"], d, time.time()) for a, b, d in dup_edges],
+        )
 
     _meta_set(conn, "image_summary", {
         "images": len(images), "dup_pairs": len(dup_edges),
@@ -1457,6 +1476,8 @@ def action_scan_status(args):
     try:
         st = _meta_get(conn, "scan_status", {}) or {}
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
+        if st.get("running") and st.get("worker_pid") and not st["worker_alive"]:
+            st.update(running=False, phase="interrupted")
         return st
     finally:
         conn.close()
@@ -1837,8 +1858,12 @@ def _enumerate_scenes(server_connection):
     while True:
         data = _gql_data(server_connection, query, {"page": page})
         block = (data or {}).get("findScenes") or {}
+        if "count" not in block or "scenes" not in block:
+            raise PdcError("Invalid scene list; previous results preserved")
         scenes = block.get("scenes") or []
         if not scenes:
+            if len(out) < (block.get("count") or 0):
+                raise PdcError("Incomplete scene list; previous results preserved")
             break
         for s in scenes:
             files = s.get("files") or []
@@ -1889,61 +1914,62 @@ def _worker_loop(server_connection):
         _set_status(conn, scenes_total=len(scenes), phase="indexing")
         _log(f"enumerated {len(scenes)} scenes; indexing pass={primary}")
 
-        # Files whose deep decode failed/timed out before — skip the (slow) deep
-        # fallback for them on re-runs so one bad/huge file can't waste the timeout
-        # every scan. Cleared automatically if the scene later becomes indexable.
-        deep_failed = set(_meta_get(conn, "deep_failed_files", []) or [])
+        # Retry previous failures once per scan. Already successful deep
+        # fingerprints are reused by _index_scene when the signature matches.
+        active = set()
+        failures = []
+        if not scenes:
+            raise PdcError("No scenes returned; previous results preserved")
+        if len({s["id"] for s in scenes}) != len(scenes):
+            raise PdcError("Scene list changed during enumeration; retry the scan")
         done = errors = total_segments = 0
         for s in scenes:
-            fh = _file_hash(s)
-            n, ok, want_deep = 0, False, False
+            sid = s["id"]
+            if done % 5 == 0:
+                _set_status(conn, current_scene=sid, failures=failures[:100])
+            reason = None
             try:
                 n = _index_scene(conn, s, primary, cfg, server_connection, ffmpeg)
-                # Fast pass empty (no sprite) → fall back to deep if available.
-                if n == 0 and primary == "fast" and ffmpeg:
-                    want_deep = True
-                else:
-                    ok = True
             except Exception as ex:
-                _log(f"index scene {s.get('id')} ({primary}) failed: {type(ex).__name__}: {ex}")
-                if primary == "fast" and ffmpeg:
-                    want_deep = True
-                elif primary == "deep":
-                    deep_failed.add(fh)
-            if want_deep:
-                if fh in deep_failed:
-                    pass  # known slow/bad deep decode — skip (don't re-burn the timeout)
-                else:
-                    try:
-                        n = _index_scene(conn, s, "deep", cfg, server_connection, ffmpeg)
-                        ok = True
-                    except Exception as ex2:
-                        _log(f"  deep fallback failed: {ex2}")
-                        deep_failed.add(fh)
-            if ok:
+                n, reason = 0, type(ex).__name__
+            if not n and primary == "fast" and ffmpeg:
+                _set_status(conn, current_scene=sid, phase="fallback")
+                try:
+                    n = _index_scene(conn, s, "deep", cfg, server_connection, ffmpeg)
+                    reason = None
+                except Exception as ex:
+                    reason = ("file unavailable" if not os.path.isfile(s.get("path") or "")
+                              else "decode: " + type(ex).__name__)
+                _set_status(conn, phase="indexing")
+            if n:
                 total_segments += n
-                deep_failed.discard(fh)   # indexable now (e.g. sprite exists) — allow deep again
+                active.add(sid)
             else:
                 errors += 1
+                failures.append({"id": sid, "reason": reason or "no usable frames"})
+                _log(f"scene {sid} skipped: {failures[-1]['reason']}")
             done += 1
             if done % 5 == 0 or done == len(scenes):
                 _set_status(conn, scenes_done=done, errors=errors,
                             segments=total_segments)
                 _progress(0.70 * done / max(1, len(scenes)))  # indexing = first 70%
-        _meta_set(conn, "deep_failed_files", sorted(deep_failed)[:5000])
+        _set_status(conn, failures=failures[:100], errors=errors)
+        if not active or (len(scenes) > 1 and len(active) < 2):
+            raise PdcError("Insufficient usable scenes; previous results preserved")
 
         _set_status(conn, scenes_done=done, errors=errors, segments=total_segments,
                     phase="matching")
         _log(f"indexed {done} scenes, {total_segments} segments, {errors} errors")
 
         _progress(0.72)
-        groups = _match_and_classify(conn, cfg, server_connection, ffmpeg)
+        groups = _match_and_classify(conn, cfg, server_connection, ffmpeg, active)
         _progress(1.0)
 
         _set_status(conn, running=False, phase="done", groups=groups,
                     finished_at=time.time())
         _plog("i", f"Partial dup scan complete: {groups} match group(s)")
     except Exception as e:
+        conn.rollback()
         _log(f"worker error: {type(e).__name__}: {e}")
         try:
             _set_status(conn, running=False, phase="error", error=str(e))
@@ -1982,6 +2008,8 @@ def action_task_scan(args):
         st = _meta_get(conn, "scan_status", {}) or {}
     finally:
         conn.close()
+    if st.get("phase") == "error":
+        raise PdcError(st.get("error") or "Scan failed")
     return {"done": True, "groups": st.get("groups"), "phase": st.get("phase")}
 
 

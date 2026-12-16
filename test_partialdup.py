@@ -410,6 +410,64 @@ class MatchScaleTests(unittest.TestCase):
                          (sid, idx, idx * 2.0, partialdup._u2s(h)))
         conn.commit()
 
+    def test_atomic_results_and_active_filter(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        for sid in (1, 2, 3):
+            self._insert(conn, sid, self.vocab[:20])
+        cfg = dict(partialdup.DEFAULT_CONFIG, mode="fast")
+        self.assertEqual(partialdup._match_and_classify(conn, cfg, active={1, 2}), 1)
+        before = list(map(tuple, conn.execute("SELECT * FROM groups")))
+        self.assertEqual(set(conn.execute("SELECT scene_a, scene_b FROM groups").fetchone()), {1, 2})
+        with patch.object(partialdup, "_persist_group", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                partialdup._match_and_classify(conn, cfg)
+        self.assertEqual(before, list(map(tuple, conn.execute("SELECT * FROM groups"))))
+
+    def test_retry_and_skip(self):
+        conn = partialdup._connect()
+        partialdup._meta_set(conn, "deep_failed_files", ["h1"])
+        partialdup._set_status(conn, scope="images", pairs_total=4321, images_total=100)
+        conn.close()
+        scenes = [dict(id=i, title="sample", oshash="h%d" % i, path="absent", duration=40)
+                  for i in [1, 2, 3]]
+        def fake_index(conn, scene, kind, *args):
+            if kind == "fast" or scene["id"] == 3:
+                raise ValueError("unavailable")
+            self._insert(conn, scene["id"], self.vocab[:20], "deep")
+            return 20
+        with patch.object(partialdup, "_enumerate_scenes", return_value=scenes), \
+             patch.object(partialdup, "_index_scene", side_effect=fake_index), \
+             patch.object(partialdup, "_ffmpeg_paths", return_value=("ffmpeg", None)), \
+             patch.object(partialdup, "_get_config", return_value=dict(partialdup.DEFAULT_CONFIG, mode="fast")):
+            partialdup._worker_loop({})
+        st = partialdup.action_scan_status({})
+        self.assertEqual(st["phase"], "done")
+        self.assertEqual(st["scope"], "video")
+        self.assertNotIn("images_total", st)
+        self.assertEqual(st["pairs_total"], 1)
+        self.assertEqual(st["groups"], 1)
+        self.assertEqual(st["errors"], 1)
+        self.assertEqual(st["failures"][0]["id"], 3)
+
+    def test_cancelled_worker_not_reported_running(self):
+        conn = partialdup._connect()
+        partialdup._set_status(conn, phase="enumerating", worker_pid=123, running=True)
+        conn.close()
+        with patch.object(partialdup, "_pid_alive", return_value=False):
+            status = partialdup.action_scan_status({})
+        self.assertFalse(status["running"])
+        self.assertEqual(status["phase"], "interrupted")
+
+    def test_one_vote_per_lower_segment(self):
+        cfg = dict(partialdup.DEFAULT_CONFIG, min_candidate_segs=2)
+        data = {1: _segs([11]), 2: _segs([11, 11, 11])}
+        self.assertEqual(partialdup._candidate_pairs(data, cfg), [])
+        data[1] = _segs([11, 11])
+        self.assertEqual(partialdup._candidate_pairs(data, cfg), [(1, 2)])
+        cfg["max_bucket"] = 4
+        self.assertEqual(partialdup._candidate_pairs(data, cfg), [])
+
     def test_deep_confirm_only_hits(self):
         v = self.vocab
         conn = partialdup._connect()

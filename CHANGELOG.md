@@ -3,6 +3,17 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.14.0] - 2026-12-16
+
+- Bound candidate memory by scoring one scene at a time and retaining top partners.
+  Resolve equal scores at the global limit by scene ID.
+- Compare only successfully indexed scenes from the current library. Retry previous
+  failures on each scan and continue to reuse valid cached fingerprints.
+- Publish video matches in one SQLite transaction. Cancellation preserves the last
+  completed result set. A new scan restarts matching from cached fingerprints.
+- Separate image and video progress, show FFmpeg fallback and shortlist progress,
+  surface interrupted workers and list up to 100 failed scene IDs with reasons.
+
 ## [0.13.0] - 2026-07-11
 
 ### Added

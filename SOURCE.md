@@ -18,7 +18,7 @@ raw `index.yml` above, anything else fails with a YAML parse error
 ("mapping values are not allowed in this context").
 
 To publish an update: rebuild (`./build_source.sh`, or the same steps on Windows),
-then force-push `dist/` contents to the `source` branch. The version string embeds
+then commit and fast-forward the `dist/` contents to the `source` branch. The version string embeds
 a build stamp so Stash offers it as an update.
 
 ## Self-hosted alternative

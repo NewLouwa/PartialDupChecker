@@ -844,13 +844,25 @@
     const mediaBtn = (k, l) => e(Button, { key: k, size: "sm",
       variant: media === k ? "primary" : "outline-light", onClick: () => switchMedia(k) }, l);
 
+    const scan = status || {};
+    const counts = (done, total) => (done || 0) + "/" + (total || 0);
+    const step = {
+      enumerating: "Reading scene list",
+      fallback: "FFmpeg fallback for scene " + scan.current_scene,
+      indexing: "Indexing " + counts(scan.scenes_done, scan.scenes_total),
+      shortlisting: "Building candidates " + counts(scan.shortlist_done, scan.shortlist_total),
+      matching: "Comparing pairs " + counts(scan.pairs_done, scan.pairs_total),
+      confirming: "Deep confirmation " + counts(scan.confirmed, scan.confirm_total),
+      "img-matching": "Comparing " + scan.images_total + " images",
+    }[scan.phase] || scan.phase;
     const progress = running
-      ? e("span", { className: "pdc-status" }, e(Spinner, { animation: "border", size: "sm" }),
-          ` ${status.phase || ""} ` + (status.pairs_total ? `${status.pairs_done || 0}/${status.pairs_total}`
-            : status.images_total ? `${status.images_total} imgs` : `${status.scenes_done || 0}/${status.scenes_total || 0}`))
-      : status && status.phase === "done"
-        ? e("span", { className: "pdc-status" }, media === "image"
-            ? `${iClusters.length} dup group(s)` : `${status.groups || 0} matches in ${vClusters.length} group(s)`)
+      ? e("span", { className: "pdc-status" }, e(Spinner, { animation: "border", size: "sm" }), " " + step)
+      : scan.phase === "done"
+        ? e("span", { className: "pdc-status" }, scan.scope === "images"
+            ? (scan.image_dups || 0) + " image pairs" : (scan.groups || 0) + " video matches" +
+              (scan.confirmation_stop ? " (deep confirmation limit reached)" : ""))
+        : scan.phase === "interrupted" ? "Interrupted. Start again to reuse indexed scenes."
+        : scan.phase === "error" ? e("span", { className: "pdc-error" }, scan.error)
         : null;
 
     return e("div", { className: "pdc-page" },
@@ -924,6 +936,10 @@
             e("a", { href: "/settings?tab=plugins" }, "Settings > Plugins"),
             "; gallery dry-run / skip toggles live in the Images toolbar."));
       })() : null,
+      scan.errors > 0 ? e("details", { className: "pdc-error" },
+        e("summary", null, scan.errors + " skipped scenes (up to 100 listed)"),
+        ...(scan.failures || []).map((item) => e("div", { key: item.id },
+          e("a", { href: "/scenes/" + item.id }, "Scene " + item.id), " — " + item.reason))) : null,
       err ? e("div", { className: "pdc-error" }, `Error: ${err}`) : null,
       media === "video"
         ? e(React.Fragment, null,
@@ -1044,5 +1060,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.13.0)`);
+  console.log(`${LOG} plugin loaded (v0.14.0)`);
 })();

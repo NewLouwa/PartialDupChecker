@@ -94,8 +94,14 @@ it couldn't index.
 
 ## Troubleshooting
 
-- **Scan looks stuck** (status says running but nothing moves): a **Reset stuck scan**
-  button appears when the worker is no longer alive — click it, then scan again.
+- **Progress**: after indexing, candidate generation makes two passes over the
+  usable scenes. Pair comparison and optional deep confirmation follow. Confirmation
+  may stop at the configured budget. Unconfirmed fast matches still need review.
+- **Interrupted scan**: start another scan to reuse indexed scenes. Comparison
+  starts again. Previous video results stay visible until the new set commits.
+- **Skipped scenes**: expand the error summary to open individual scenes. Check the
+  mounted file path and regenerate missing sprites/VTT in Stash. Missing previews
+  trigger FFmpeg fallback when available. Previous failures are retried.
 - **Check reports a missing dependency**: install `requests` / `Pillow` / `numpy` for
   the Python that runs the plugin (or use the bundled `_vendor/`).
 - **Unrelated videos matched**: tighten the thresholds above and re-scan.
