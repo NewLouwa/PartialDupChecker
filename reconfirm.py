@@ -21,6 +21,25 @@ def snapshot(db, active, cfg):
     return hashlib.sha256(signature.encode()).hexdigest(), scenes, groups
 
 
+def save_inputs(cp, cfg, scenes, pairs):
+    """Keep immutable file signatures so deliberate removals do not invalidate a job."""
+    ids = {i for pair in pairs for i in pair}
+    inputs = {str(i): [h, path] for i,h,path,mode,ts in scenes if i in ids}
+    if len(inputs) != len(ids):
+        raise ValueError("Missing indexed inputs")
+    cp.execute("CREATE TABLE IF NOT EXISTS inputs(cfg TEXT, files TEXT)")
+    cp.execute("DELETE FROM inputs")
+    cp.execute("INSERT INTO inputs VALUES(?,?)", (json.dumps(cfg,sort_keys=True), json.dumps(inputs)))
+
+
+def eligible_inputs(cp, cfg, scenes):
+    row = cp.execute("SELECT cfg,files FROM inputs").fetchone()
+    if not row or json.loads(row[0]) != cfg:
+        raise ValueError("Confirmation settings changed. Restore the original settings to resume.")
+    original = json.loads(row[1])
+    return {i for i,h,path,mode,ts in scenes if original.get(str(i)) == [h,path]}
+
+
 def reconfirm(db, active, checkpoint, owned=False):
     cfg = p._get_config(db)
     ffmpeg, _ = p._ffmpeg_paths(cfg)
@@ -39,7 +58,10 @@ def reconfirm(db, active, checkpoint, owned=False):
             CREATE TABLE IF NOT EXISTS result(a INTEGER,b INTEGER,data TEXT,PRIMARY KEY(a,b));
         """)
         job = cp.execute("SELECT token,pairs FROM job").fetchone()
-        if job and job[0] != token:
+        valid = set(modes)
+        if job and owned and cp.execute("SELECT 1 FROM sqlite_master WHERE name='inputs'").fetchone():
+            valid = eligible_inputs(cp, cfg, scenes)
+        elif job and job[0] != token:
             raise ValueError("Checkpoint belongs to another snapshot. Use a new file.")
         pid = os.getpid()
         def status(**fields):
@@ -72,10 +94,22 @@ def reconfirm(db, active, checkpoint, owned=False):
                              if modes[a] != modes[b] and (a, b) not in existing)
                 with cp:
                     cp.execute("INSERT INTO job VALUES(?,?)", (token, json.dumps(pairs)))
-            status(phase="confirming", confirm_total=len(pairs))
+                    save_inputs(cp,cfg,scenes,pairs)
+            ignored = set(map(tuple, db.execute("SELECT lo,hi FROM ignored_pairs")))
+            def skipped(a,b):
+                return a not in valid or b not in valid or tuple(sorted((a,b))) in ignored
+
+            done = cp.execute("SELECT count(*) FROM result").fetchone()[0]
+            status(phase="confirming", confirm_total=len(pairs), confirmed=done,
+                   checkpoint_ready=owned, deep_scenes=cp.execute("SELECT count(*) FROM cache").fetchone()[0])
+            omitted = 0
             preview = p.Preview(db)
             failed = 0
             for n, (a, b) in enumerate(pairs, 1):
+                if skipped(a,b):
+                    omitted += 1
+                    status(confirmed=max(done,n), omitted=omitted)
+                    continue
                 row = cp.execute("SELECT data FROM result WHERE a=? AND b=?", (a, b)).fetchone()
                 if row:
                     res = json.loads(row[0])
@@ -86,7 +120,7 @@ def reconfirm(db, active, checkpoint, owned=False):
                         cp.execute("INSERT INTO result VALUES(?,?,?)", (a, b, json.dumps(res)))
                 preview.add(a, b, res, n, len(pairs))
                 failed += res == "failed"
-                status(confirmed=n, confirm_failed=failed,
+                status(confirmed=max(done,n), confirm_failed=failed, omitted=omitted,
                        deep_scenes=cp.execute("SELECT count(*) FROM cache").fetchone()[0])
 
             with db:
@@ -96,15 +130,17 @@ def reconfirm(db, active, checkpoint, owned=False):
                     raise RuntimeError("Index or settings changed. Results preserved.")
                 for a, b, data in cp.execute("SELECT a,b,data FROM result"):
                     res = json.loads(data)
-                    if res == "failed":
+                    if res == "failed" or skipped(a,b):
                         continue
                     db.execute("DELETE FROM groups WHERE (scene_a=? AND scene_b=?) "
                                "OR (scene_a=? AND scene_b=?)", (a, b, b, a))
                     if res:
                         p._persist_group(db, a, b, res)
-            count = db.execute("SELECT count(*) FROM groups").fetchone()[0]
+            count = db.execute("SELECT count(*) FROM groups WHERE NOT EXISTS (SELECT 1 FROM ignored_pairs WHERE lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))").fetchone()[0]
             status(phase="done", running=False, finished_at=time.time(), groups=count)
             return {"processed": len(pairs), "failed": failed, "groups": count}
+        except p.ConfirmationParked:
+            return {"paused": True}
         except BaseException:
             if p._meta_get(db, "scan_status").get("worker_pid") == pid:
                 status(phase="interrupted", running=False, finished_at=time.time())

@@ -208,3 +208,14 @@ In the sample, select an unprotected card and choose Preview removal.
 Simulation hides matches in this view until Undo simulation or page reload.
 Ignore a match instead persists a reversible pair decision in the sample.
 During a new deep decode, FFmpeg reports the current video position.
+
+## Review during saved confirmation pauses
+
+When the confirmation shows Checkpoint saved, review the last published
+groups. Ignore a match hides a pair until restored from History. Select
+and Delete remove the chosen scenes and their files permanently after
+confirmation. The test sample never allows real deletion. During a saved
+pause, changed or multi-file scenes are refused. Clear the selection before
+resuming. Resume confirmation reuses cached results and skips missing or
+changed videos and ignored pairs. Ordinary scans and host-level suspensions
+do not enable deletion. Keep your matching settings unchanged until completion.

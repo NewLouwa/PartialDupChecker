@@ -19,14 +19,16 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  });
  await page.goto("http://mock.test/");
  for(const path of ["node_modules/react/umd/react.production.min.js","node_modules/react-dom/umd/react-dom.production.min.js"])await page.addScriptTag({path:require("node:path").join(require("node:path").dirname(require.resolve(path.includes("react-dom")?"react-dom":"react")),path.split("/").slice(2).join("/"))});
- await page.evaluate(()=>{
+ const installMock=()=>{
  const e=React.createElement;
  const group={parent:{scene_id:1,meta:{title:"Long",duration:20}},members:[{scene_id:2,meta:{title:"Short",duration:10},level:"CUT",confidence:.95,coverage_b:.98}],edges:[{a:1,b:2,level:"CUT",confidence:.95,runs:[{a_start:2,b_start:0,a_end:6,b_end:4}]}]};
  group.members.push({scene_id:3,meta:{title:"Third",duration:12},level:"PART",confidence:.91});
  group.edges.push({a:3,b:1,level:"PART",confidence:.91,runs:[{a_start:1,b_start:3,a_end:4,b_end:6}]});
- let status={},ignored=false;
+ window.actions=[];
+ let status=location.pathname==="/sample"?{scope:"video",running:true,worker_alive:false,reconfirm:true,phase:"confirming",parked:true,paused:true,confirmed:20,confirm_total:40}:{},ignored=false;
  const client={query:async()=>({data:{findScenes:{scenes:[1,2,3].map(id=>({id,files:[{id,width:id===1?1920:1280,height:id===1?1080:720,size:1073741824}]}))}}}),
  mutate:async({variables:{args}})=>{
+ window.actions.push(args.action);
  if(args.action==="review" && args.kind!=="keep") ignored=args.kind==="ignore";
  if(args.action==="history")return {data:{runPluginOperation:{events:[],ignored:ignored?[[1,2]]:[]}}};
  if(args.action==="preview_merge")return {data:{runPluginOperation:{a:2,b:1,token:"test",changes:[{field:"title",before:"Long",after:"Short"}]}}};
@@ -36,7 +38,8 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  return {data:{runPluginOperation:args.action==="scan_status"?status:args.action==="clusters"?{clusters:ignored?[]:[group]}:{}}};
  }};
  window.PluginApi={React,libraries:{Bootstrap:{Button:"button",Badge:"span",Spinner:"span",Form:{Check:({label,...props})=>e("label",null,e("input",props),label),Control:"input"}},Apollo:{gql:x=>x[0],useApolloClient:()=>client},FontAwesomeSolid:{}},components:{Icon:()=>null},patch:{before:()=>{}},register:{route:(_,component)=>ReactDOM.createRoot(document.querySelector("main")).render(e(component))}};
- });
+ };
+ await page.evaluate(installMock);
  await page.addStyleTag({path:"partialdup.css"});
  await page.addScriptTag({path:"partialdup.js"});
  const click=name=>page.getByRole("button",{name,exact:true}).click();
@@ -104,6 +107,25 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  assert.equal(await page.locator(".pdc-tile input:enabled").count(),0);
  await page.setViewportSize({width:390,height:844});
  assert(await page.locator(".pdc-grid").evaluate(el=>el.scrollWidth<=el.clientWidth));
+ // A saved checkpoint permits review, but the sample must never invoke deletion.
+ await page.goto("http://mock.test/sample");
+ for(const name of ["react","react-dom"])await page.addScriptTag({path:require("node:path").join(require("node:path").dirname(require.resolve(name)),"umd",name+".production.min.js")});
+ await page.evaluate(installMock);
+ await page.addStyleTag({path:"partialdup.css"});
+ await page.addScriptTag({content:fs.readFileSync("partialdup.js","utf8").replace('PLUGIN_ID = "partial_dup_checker"','PLUGIN_ID = "pdc_preview_016"')});
+ const resume=page.getByRole("button",{name:"Resume confirmation"});
+ await resume.waitFor();
+ assert(await resume.isEnabled());
+ await page.locator(".pdc-tile:not(.is-keep) input").first().check();
+ assert(await resume.isDisabled());
+ assert.equal(await page.getByText(/from disk/).count(),0);
+ await click("Preview removal");
+ await click("Simulate 1 removal");
+ assert.equal(await page.locator(".pdc-tile").count(),2);
+ await click("Undo simulation (1)");
+ assert.equal(await page.locator(".pdc-tile").count(),3);
+ assert(await resume.isEnabled());
+ assert(!(await page.evaluate(()=>window.actions.some(a=>["delete_scenes","reconfirm","scan"].includes(a)))));
  assert.deepEqual(errors,[]);
  console.log("UI OK");
  }finally{await browser.close()}

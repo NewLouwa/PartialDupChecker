@@ -350,3 +350,4 @@
   .pdc-layout-list .pdc-tile,.pdc-layout-compact .pdc-tile {grid-template-columns:4rem minmax(0,1fr)}
   .pdc-layout-list .pdc-tile .pdc-vhead,.pdc-layout-compact .pdc-tile .pdc-vhead {grid-column:1/-1}
 }
+.pdc-delbar {flex-wrap:wrap}

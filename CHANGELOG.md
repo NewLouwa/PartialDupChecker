@@ -3,11 +3,18 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.18.0-test.1] - Test only
+## [0.18.0-test.2] - Test only
 
+- Allow checkpoint review while keeping test removal simulated.
 - Show matched timelines, three-way playback and per-file FFmpeg progress.
 - Add layout controls, keyboard navigation and optional keeper suggestions.
 - Simulate removal locally in the sample and distinguish it from ignoring a pair.
+
+## [0.17.1] - Paused review
+
+- Save confirmation work to disk before enabling review.
+- Resume unchanged pairs from cache and omit ignored or removed matches.
+- Confirm successful deletion in Stash before purging the local index.
 
 ## [0.17.0] - 2026-12-16
 
