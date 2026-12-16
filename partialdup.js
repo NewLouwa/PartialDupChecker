@@ -215,7 +215,7 @@
   const SCENE_DATES = gql`
     query PartialDup_SceneInfo($ids: [Int!]) {
       findScenes(scene_ids: $ids) {
-        scenes { id created_at files { mod_time width height bit_rate size } }
+        scenes { id created_at files { id mod_time width height bit_rate size } }
       }
     }
   `;
@@ -346,70 +346,103 @@
   // Auto modes (Longest/Newest/Oldest): the keeper sits in the header, cannot
   // be selected, and each row has a Keep override button. Manual mode: NO
   // protected keeper - every file (the longest included) is a selectable row.
-  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, busy, manual }) => {
-    const p = cluster.parent || {};
-    const ckey = p.scene_id;
-    const items = [{ scene_id: p.scene_id, meta: p.meta, isParent: true }]
-      .concat(cluster.members.map((m) => Object.assign({}, m, { isParent: false })));
-    const keeper = manual ? null : (items.find((it) => it.scene_id === keeperId) || items[0]);
-    const rows = manual ? items : items.filter((it) => it.scene_id !== keeper.scene_id);
-    const km = keeper ? (keeper.meta || {}) : {};
-    const allSel = rows.length > 0 && rows.every((it) => selected.has(it.scene_id));
-    const selectAll = e(Form.Check, { type: "checkbox", checked: allSel, label: "select all",
-      onChange: () => onAll(cluster, !allSel, keeper ? keeper.scene_id : null) });
-    return e("div", { className: "pdc-cluster" },
-      manual
-        ? e("div", { className: "pdc-parent pdc-parent-manual" },
-            e("div", { className: "pdc-parent-meta" },
-              e("span", { className: "pdc-keep pdc-keep-free" }, "MANUAL - free selection"),
-              e("span", { className: "pdc-dur" },
-                `${items.length} files - tick anything, the longest included`)),
-            e("div", { className: "pdc-cluster-actions" },
-              e("span", { className: "pdc-count" }, `${items.length} file${items.length === 1 ? "" : "s"}`),
-              selectAll))
-        : e("div", { className: "pdc-parent" },
-            e("a", { href: `/scenes/${keeper.scene_id}`, target: "_blank", rel: "noreferrer" },
-              e("img", { className: "pdc-thumb", loading: "lazy", src: `/scene/${keeper.scene_id}/screenshot` })),
-            e("div", { className: "pdc-parent-meta" },
-              e("span", { className: "pdc-keep" }, keepLabel),
-              sLink(keeper.scene_id, km),
-              e("span", { className: "pdc-dur" },
-                (km.duration ? fmtTime(km.duration) : "")
-                + (dates[keeper.scene_id] ? ` - ${fmtDate(dates[keeper.scene_id])}` : "")
-                + (qLabel(quality[keeper.scene_id]) ? ` - ${qLabel(quality[keeper.scene_id])}` : ""))),
-            e("div", { className: "pdc-cluster-actions" },
-              e("span", { className: "pdc-count" }, `${rows.length} match${rows.length === 1 ? "" : "es"}`),
-              selectAll)),
-      e("div", { className: "pdc-members" },
-        rows.map((m) => {
-          const lv = m.isParent
-            ? { label: "Longest", variant: "success" }
-            : (LEVELS[m.level] || { label: m.level || "?", variant: "secondary" });
-          const rg = m.runs && m.runs[0];
-          const r = rg ? ` - ${fmtTime(rg.b_start)}-${fmtTime(rg.b_end)}` : "";
-          return e("label", { key: m.scene_id, className: "pdc-member" + (selected.has(m.scene_id) ? " pdc-sel" : "") },
-            e(Form.Check, { type: "checkbox", checked: selected.has(m.scene_id), onChange: () => onToggle(m.scene_id), className: "pdc-check" }),
-            sThumb(m.scene_id, m.meta),
-            e("div", { className: "pdc-member-meta" },
-              e("div", { className: "pdc-member-top" },
-                e(Badge, { variant: lv.variant, bg: lv.variant }, lv.label),
-                e("span", { className: "pdc-conf" }, m.confidence != null ? `${Math.round(m.confidence * 100)}%` : ""),
-                e("span", { className: "pdc-dur" },
-                  (m.meta && m.meta.duration ? fmtTime(m.meta.duration) : "")
-                  + (dates[m.scene_id] ? ` - ${fmtDate(dates[m.scene_id])}` : "")
-                  + (qLabel(quality[m.scene_id]) ? ` - ${qLabel(quality[m.scene_id])}` : ""))),
-              sLink(m.scene_id, m.meta),
-              e("span", { className: "pdc-cov" }, m.coverage_b != null ? `${Math.round(m.coverage_b * 100)}% matched${r}` : "")),
-            manual ? e("span", null) : e("div", { className: "pdc-row-actions" },
-              e(Button, { size: "sm", variant: "outline-success", className: "pdc-keepbtn pdc-member-keep",
-                title: "keep this one instead",
-                onClick: (ev) => { ev.preventDefault(); ev.stopPropagation(); onSetKeeper(ckey, m.scene_id); } }, "Keep"),
-              e(Button, { size: "sm", variant: "outline-info", className: "pdc-keepbtn pdc-member-keep",
-                disabled: busy,
-                title: "copy this file's metadata (title, date, studio, performers, tags, URLs, rating) " +
-                  "to the KEEP file and rename the KEEP file after this one",
-                onClick: (ev) => { ev.preventDefault(); ev.stopPropagation(); onTransfer(m.scene_id, keeper.scene_id); } }, "Meta")));
-        })));
+  const bytes = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + " GiB" : (n / 1048576).toFixed(1) + " MiB";
+  function estimate(ids, quality) {
+    const files = new Map();
+    let missing = 0;
+    for (const id of new Set(ids)) {
+      const q = quality[id];
+      if (!q || !q.files.length) { missing++; continue; }
+      for (const file of q.files) {
+        if (!file.id || !(Number(file.size) > 0)) { missing++; continue; }
+        files.set(file.id, Number(file.size));
+      }
+    }
+    const total = [...files.values()].reduce((a, b) => a + b, 0);
+    return (files.size ? "≈ " + bytes(total) : "Size unknown") + (missing ? " · incomplete" : "");
+  }
+
+  function Compare({ edges, close }) {
+    const left = React.useRef(null), right = React.useRef(null), dialog = React.useRef(null);
+    const [pair, setPair] = React.useState(0), [part, setPart] = React.useState(0);
+    const [playing, setPlaying] = React.useState(false), [error, setError] = React.useState("");
+    const [pos, setPos] = React.useState(0), [ready, setReady] = React.useState(0);
+    const edge = edges[pair], r = edge.runs[part];
+    const span = Math.max(0, Math.min(r.a_end-r.a_start, r.b_end-r.b_start));
+    const pause = () => { left.current.pause(); right.current.pause(); setPlaying(false); };
+    const seek = t => {
+      left.current.currentTime = r.a_start + t;
+      right.current.currentTime = r.b_start + t;
+      setPos(t);
+    };
+    React.useEffect(() => { dialog.current.showModal(); }, []);
+    React.useEffect(() => { if (ready === 3) seek(0); }, [ready, pair, part]);
+    const play = async () => {
+      if (pos >= span) seek(0);
+      try {
+        await Promise.all([left.current.play(), right.current.play()]);
+        setPlaying(true);
+      } catch (_) {
+        if (left.current) { pause(); setError("Playback failed. Open the sources in Stash."); }
+      }
+    };
+    const tick = () => {
+      const a = left.current, b = right.current;
+      if (!playing || !a || !b) return;
+      const t = Math.max(0, a.currentTime - r.a_start);
+      if (t >= span) { pause(); seek(span); return; }
+      if (Math.abs(b.currentTime - r.b_start - t) > 0.18) b.currentTime = r.b_start + t;
+      setPos(t);
+    };
+    return e("dialog", { className:"pdc-compare", ref:dialog, onCancel:close, "aria-label":"Compare videos" },
+      e("div", {className:"pdc-vhead"},
+        e("select", {"aria-label":"Pair", value:pair, onChange:ev=>{
+          pause(); setReady(0); setError(""); setPos(0); setPart(0); setPair(Number(ev.target.value));
+        }}, edges.map((v,i)=>e("option",{key:i,value:i}, "#" + v.a + " ↔ #" + v.b + " · " + v.level))),
+        e("select", {"aria-label":"Passage", value:part, onChange:ev=>{pause(); setPart(Number(ev.target.value));}},
+          edge.runs.map((x,i)=>e("option",{key:i,value:i},"Passage " + (i+1) + " · " + fmtTime(x.a_start) + " / " + fmtTime(x.b_start)))),
+        e(Button,{onClick:close},"Close")),
+      e("div",{className:"pdc-players"},[edge.a, edge.b].map((id,i)=>e("div",{key:pair+"-"+id},
+        e("video",{ref:i?right:left, src:"/scene/"+id+"/stream", muted:!!i, playsInline:true,
+          preload:"metadata", onLoadedMetadata:()=>setReady(v=>v|(1<<i)), onTimeUpdate:i?undefined:tick,
+          onEnded:pause, onError:()=>{if(left.current && right.current) pause(); setError("Stream unavailable. Open the sources in Stash.");}}),
+        e("a",{href:"/scenes/"+id,target:"_blank",rel:"noreferrer"},"#"+id+" · "+fmtTime((i?r.b_start:r.a_start)+pos))))),
+      error ? e("p",{role:"alert"},error) : null,
+      e("div",{className:"pdc-vhead"},
+        e(Button,{disabled:ready!==3 || !span || !!error,onClick:playing?pause:play},playing?"Pause both":"Play both"),
+        e("input",{type:"range","aria-label":"Shared position",min:0,max:span,step:0.05,value:pos,
+          disabled:ready!==3,style:{flex:1},onChange:ev=>seek(Number(ev.target.value))}),
+        fmtTime(pos)+" / "+fmtTime(span)));
+  }
+
+  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, busy, manual, locked }) => {
+    const [compare, setCompare] = React.useState(null);
+    const parent = cluster.parent, items = [parent, ...cluster.members];
+    const rows = items.filter(m=>m.scene_id!==keeperId);
+    const all = rows.length > 0 && rows.every(m=>selected.has(m.scene_id));
+    const edges = (cluster.edges || []).filter(edge=>edge.runs && edge.runs.length);
+    return e("section",{className:"pdc-cluster"},
+      e("div",{className:"pdc-vhead"},
+        e("strong",null,items.length+" files"),
+        !manual && e("span",{title:"Logical sizes of non-kept files. Actual free space may differ."},
+          "Potential savings " + estimate(rows.map(m=>m.scene_id),quality)),
+        e(Button,{size:"sm",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
+        e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:"Select all",onChange:()=>onAll(cluster,!all,keeperId)})),
+      compare && e(Compare,{edges:compare,close:()=>setCompare(null)}),
+      e("div",{className:"pdc-grid"},items.map(m=>{
+        const id=m.scene_id, keep=id===keeperId, q=quality[id], meta=m.meta||{};
+        const match=m.level ? LEVELS[m.level].label + " · " + Math.round(100*m.confidence)+"%" : "Longest";
+        return e("article",{className:"pdc-tile"+(keep?" is-keep":selected.has(id)?" is-picked":""),key:id},
+          e("div",{className:"pdc-tag"},keep?keepLabel:match),
+          sThumb(id,meta),sLink(id,meta),
+          e("div",null,[meta.duration?fmtTime(meta.duration):null,qLabel(q),q&&q.br?(q.br/1e6).toFixed(1)+" Mbps":null].filter(Boolean).join(" · ")),
+          e("div",null,estimate([id],quality),dates[id]?" · "+fmtDate(dates[id]):""),
+          e("div",null,keep?match:m.coverage_b!=null?Math.round(m.coverage_b*100)+"% matched":"Reference"),
+          e("div",{className:"pdc-vhead"},
+            !manual && e(Button,{size:"sm",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?"Kept":"Keep"),
+            !manual && e(Button,{size:"sm",variant:"outline-info",title:"Transfer metadata and rename kept file",disabled:locked||keep||busy,onClick:()=>onTransfer(id,keeperId)},"Meta"),
+            e(Form.Check,{type:"checkbox",label:"Select",disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
+      })));
   };
 
   // ---- image cluster card (grid) ------------------------------------------ //
@@ -462,6 +495,9 @@
     const [dryRun, setDryRun] = React.useState(true);
     const [skipGal, setSkipGal] = React.useState(true);
     const [excludeIds, setExcludeIds] = React.useState("");
+    const [preview,setPreview] = React.useState([]);
+    const [live,setLive] = React.useState(false);
+    const [pending,setPending] = React.useState(false);
     const [status, setStatus] = React.useState(null);
     const [tab, setTab] = React.useState("ALL");
     const [selected, setSelected] = React.useState(() => new Set());
@@ -503,11 +539,11 @@
           const f = (s.files && s.files[0]) || {};
           const d = Date.parse(s.created_at || f.mod_time || "");
           if (!isNaN(d)) map[Number(s.id)] = d;
-          if (f.width || f.height || f.bit_rate)
-            qmap[Number(s.id)] = { w: f.width || 0, h: f.height || 0,
+          if (s.files && s.files.length)
+            qmap[Number(s.id)] = { files:s.files, w: f.width || 0, h: f.height || 0,
               br: f.bit_rate || 0, size: Number(f.size) || 0 };
         });
-        if (aliveRef.current) { setDates(map); setQuality(qmap); }
+        if (aliveRef.current) { setDates(old=>({...old,...map})); setQuality(old=>({...old,...qmap})); }
       } catch (ex) {
         // Stash's SQLite can be briefly locked during a scan - retry a couple
         // of times instead of silently losing dates/quality for this load.
@@ -563,15 +599,25 @@
 
     React.useEffect(() => {
       aliveRef.current = true;
-      let prev = false;
+      let prev = false, revision = null;
       const poll = async () => {
         if (!aliveRef.current) return;
         try {
           const s = await run("scan_status");
           if (!aliveRef.current) return;
           setStatus(s);
+          if (s && s.running && s.preview_revision && revision !== s.started_at + ":" + s.preview_revision) {
+            const data = await run("clusters",{preview:true});
+            if (!aliveRef.current) return;
+            setPreview(data.clusters); loadDatesRef.current(data.clusters);
+            revision = s.started_at + ":" + s.preview_revision;
+          }
           if (prev && !(s && s.running)) {
-            mediaRef.current === "image" ? await loadImage() : await loadVideo();
+            setLive(false); setPreview([]); revision = null;
+            if (s && s.scope === "video") {
+              if (mediaRef.current === "video") setSelected(new Set());
+              await loadVideo();
+            } else if (mediaRef.current === "image") await loadImage();
             if (aliveRef.current) setJobId(null);  // job finished/stopped - stop tracking it
           }
           prev = !!(s && s.running);
@@ -586,6 +632,14 @@
     // Starts the scan as a native Stash Task (runPluginTask), so it's tracked
     // in Stash's own Job Queue - visible, cancellable, with its own
     // completion notification - on top of this page's own progress polling.
+    const control = async (action,extra) => {
+      setPending(true); setErr(null);
+      try {
+        await run(action,extra);
+        setStatus(await run("scan_status"));
+      } catch(ex) { setErr(ex.message||String(ex)); }
+      finally { setPending(false); }
+    };
     const startScan = async () => {
       setErr(null);
       try {
@@ -833,9 +887,11 @@
     };
 
     const running = status && status.running;
+    const showPreview = live && running && media === "video";
+    const source = showPreview ? preview : vClusters;
     const clusters = media === "image" ? iClusters
-      : (tab === "ALL" ? vClusters : vClusters.filter((c) => c.members.some((m) => m.level === tab)));
-    const vTotal = vClusters.reduce((a, c) => a + c.members.length, 0);
+      : (tab === "ALL" ? source : source.filter((c) => c.members.some((m) => m.level === tab)));
+    const vTotal = source.reduce((a, c) => a + c.members.length, 0);
     const visibleClusters = clusters.slice(0, visibleCount);
 
     const tabBtn = (k, l) => e(Button, { key: k, size: "sm",
@@ -846,7 +902,7 @@
 
     const scan = status || {};
     const counts = (done, total) => (done || 0) + "/" + (total || 0);
-    const step = {
+    const step = scan.paused ? 'Paused' : scan.pause_pending ? 'Pausing after current operation' : {
       enumerating: "Reading scene list",
       fallback: "FFmpeg fallback for scene " + scan.current_scene,
       indexing: "Indexing " + counts(scan.scenes_done, scan.scenes_total),
@@ -875,8 +931,15 @@
       e("div", { className: "pdc-toolbar" },
         e(Button, { variant: "primary", disabled: running, onClick: startScan },
           running ? "Scanning..." : media === "image" ? "Scan images" : "Scan videos"),
+        media === "video" && !running && e(Button,{disabled:pending||busy,onClick:()=>control("reconfirm")},"Confirm only"),
+        media === "video" && !running && scan.reconfirm && ["interrupted","error"].includes(scan.phase) &&
+          e(Button,{disabled:pending,onClick:()=>control("reconfirm",{resume:true})},"Resume checkpoint"),
+        running && scan.scope === "video" && scan.worker_alive && e(Button,{disabled:pending,
+          onClick:()=>control("pause_video",{paused:!scan.pause_pending})},scan.pause_pending?"Resume":"Pause"),
+        running && media==="video" && scan.preview_revision>0 && e(Button,{onClick:()=>setLive(!live)},
+          live?"Back to saved groups":"Preview · "+preview.length+" groups"),
         progress,
-        running ? e(Button, { size: "sm", variant: "outline-danger", onClick: cancelScan,
+        running && !scan.reconfirm ? e(Button, { size: "sm", variant: "outline-danger", onClick: cancelScan,
           title: "Stops the job in Stash's own Job Queue (same as cancelling it from there)" },
           "Cancel scan") : null,
         (status && status.running && status.worker_alive === false)
@@ -885,6 +948,7 @@
           onClick: () => setShowSettings((v) => !v) }, e(Icon, { icon: FA.faCog || FA.faGear }), " Settings"),
         e(Button, { size: "sm", variant: showHelp ? "info" : "outline-info",
           onClick: () => setShowHelp((v) => !v) }, showHelp ? "Hide help" : "Help")),
+      showPreview && e('p',{role:'status'},'Provisional matches · comparison only. Final groups may change.'),
       showHelp ? e("div", { className: "pdc-help" },
         e("div", { className: "pdc-help-head" }, e("strong", null, "Help"),
           e(Button, { size: "sm", variant: "outline-secondary", onClick: () => setShowHelp(false) }, "Close")),
@@ -955,7 +1019,7 @@
                 : keepMode === "LONGEST" ? "keeps the longest video of each group"
                 : keepMode === "BEST" ? "keeps the highest quality file of each group (resolution, then bitrate)"
                 : `keeps the ${keepMode === "NEWEST" ? "most recently" : "earliest"} added file of each group (created date)`),
-              keepMode !== "MANUAL" ? (() => {
+              !running && keepMode !== "MANUAL" ? (() => {
                 const n = clusters.reduce((a, c) => a + dupIdsOf(c).length, 0);
                 return n > 0 ? e(Button, { size: "sm", variant: "outline-danger", className: "pdc-selall",
                   onClick: () => selectAllDups(clusters),
@@ -1004,10 +1068,10 @@
               iKeepMode !== "MANUAL" ? (() => { const n = iClusters.reduce((a, c) => a + imgDups(c).length, 0);
                 return n > 0 ? e(Button, { variant: "danger", size: "sm", disabled: busy, onClick: deleteAllImgDups },
                   `Delete all duplicates (${n})`) : null; })() : null)),
-      selected.size > 0
+      !showPreview && selected.size > 0
         ? e("div", { className: "pdc-delbar" },
-            e("span", null, `${selected.size} selected`),
-            e(Button, { variant: "danger", size: "sm", disabled: busy, onClick: deleteSelected },
+            e("span", null, `${selected.size} selected`, media==='video'?' · '+estimate([...selected].filter(id=>!vClusters.some(c=>keeperOf(c)===id)),quality):null),
+            e(Button, { variant: "danger", size: "sm", disabled: busy || (running && media==='video'), onClick: deleteSelected },
               busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s)`),
             e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, "Clear"))
         : null,
@@ -1023,7 +1087,7 @@
                     onSetKeeper: setKeeper, onDeleteCluster: deleteImgCluster, busy }))
                 : visibleClusters.map((c) => e(VideoCard, { key: c.parent.scene_id, cluster: c,
                     keeperId: keeperOf(c), keepLabel: keepLabelFor(c), dates, quality, selected,
-                    manual: keepMode === "MANUAL", busy,
+                    manual: keepMode === "MANUAL", busy, locked: !!running,
                     onToggle: toggle, onAll: selAll, onSetKeeper: setVKeeper, onTransfer: transferMeta }))),
             clusters.length > visibleCount
               ? e("div", { className: "pdc-loadmore" },
@@ -1060,5 +1124,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.15.0)`);
+  console.log(`${LOG} plugin loaded (v0.16.0-dev)`);
 })();

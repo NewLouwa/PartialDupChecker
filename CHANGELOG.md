@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.0-dev] - Unreleased
+
+- Pause video jobs at progress checkpoints and run confirmation independently.
+- Inspect provisional matches without changing the last committed groups.
+- Use matching cards for all videos, estimate logical sizes and compare direct
+  matches with synchronized playback.
+
 ## [0.15.0] - 2026-12-16
 
 - Set the hybrid time budget to zero for unlimited confirmation time. Keep

@@ -109,3 +109,17 @@ is fine as long as `TMPDIR`/temp is local.
   version should push candidate counting into SQL / shard the index.
 - Audio fingerprinting (Chromaprint) is intentionally not used yet — montages
   often replace audio, which would cause false negatives.
+
+## Local video review checks
+
+Run from the repository root with PDC_FFMPEG pointing to FFmpeg with libvpx.
+Use an isolated Python environment with the plugin dependencies and requests.
+
+- python -m unittest test_partialdup
+- python check_worker.py (local HTTP fixture, synthetic media, detached worker)
+- node --check partialdup.js
+- node check_ui.cjs (Edge, playwright-core 1.52, React and react-dom 18.3.1
+  provided via NODE_PATH or node_modules, mocked GraphQL and Bootstrap)
+
+The browser test runs offline with synthetic streams. Validate the installed
+Stash player's codec support, authentication and responsive styles separately.

@@ -128,3 +128,21 @@ Repeat the same command after interruption. The checkpoint stores fingerprints
 and pair results on disk. Changed index snapshots or settings require a fresh
 checkpoint. Failed decodes keep earlier matches. Results publish together at
 the end. No video is edited or deleted.
+
+## Video review controls (0.16 preview)
+
+- **Confirm only** checks current scene IDs and file signatures against the
+  existing hybrid index. It does not rebuild fingerprints for the whole library.
+  It starts a fresh checkpoint. Use **Resume checkpoint** after interruption
+  to reuse completed work from the same UI job. Avoid changing settings mid-job.
+- **Pause** waits for the next progress checkpoint. The current FFmpeg operation
+  may still run. **Resume** continues the same worker. Keep the server running.
+- **Preview** is read-only. It refreshes every 20 processed pairs or at the first
+  completed pair after five minutes. It includes successful matches only.
+  Review the final groups before selecting files for deletion.
+- **Compare** plays a directly matched pair, starting at each file's own
+  matched timestamp. Choose a passage, play or seek together. The second player
+  is muted. Playback requires browser-compatible Stash streams.
+- Potential savings count the logical sizes of distinct file IDs excluding the
+  protected copy. Selection totals cover the ticked files. Unknown sizes are
+  flagged. Shared data, snapshots and hard links can reduce actual savings.
