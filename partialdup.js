@@ -528,7 +528,7 @@
         e(Button,{size:"sm",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
         e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:"Select all",onChange:()=>onAll(cluster,!all,keeperId)})),
       e("details",{className:"pdc-pairlist"},
-        e("summary",null,"Review pairs · Ignore false positives"),
+        e("summary",null,"Ignore a match · Choose a pair"),
         (cluster.edges||[]).map(edge=>e("div",{key:edge.a+"-"+edge.b,className:"pdc-event"},
           e("span",null,"#"+edge.a+" ↔ #"+edge.b+" · "+edge.level,edge.confidence!=null?" · "+Math.round(edge.confidence*100)+"%":""),
           e(Button,{variant:"outline-warning",size:"sm",disabled:locked||busy,onClick:()=>onIgnore(edge.a,edge.b)},"Ignore pair")))),
@@ -933,7 +933,9 @@
       const keepNote = (media === "video" ? keepMode : iKeepMode) === "MANUAL"
         ? "MANUAL mode: exactly what you ticked will be deleted."
         : "The KEEP item in each box is preserved.";
-      if (!window.confirm(`Delete ${ids.length} ${what}(s) AND their files from disk?\n${keepNote} This cannot be undone.`)) return;
+      const list=media==="video"?clusters.flatMap(membersOf).filter(m=>ids.includes(m.scene_id))
+        .map(m=>"#"+m.scene_id+" · "+(m.meta?.path||m.meta?.title||"")).join("\n"):"";
+      if (!window.confirm(`Delete ${ids.length} ${what}(s) AND their files from disk?\n${list}\n${keepNote} This cannot be undone.`)) return;
       setBusy(true); setErr(null);
       try {
         const r = media === "image"
@@ -961,7 +963,7 @@
         }).filter(Boolean));
         setSelected(new Set());
         if (media === "video") await loadVideo();
-        if (r && r.failed && r.failed.length) setErr(`${r.failed.length} deletion(s) failed (see plugin log).`);
+        if (r && r.failed && r.failed.length) setErr(r.failed.map(f=>"#"+(f.scene_id||f.image_id)+" "+f.error).join(" · "));
       } catch (ex) { setErr(ex.message || String(ex)); }
       finally { setBusy(false); }
     };
@@ -1024,7 +1026,9 @@
     };
 
     const running = status && status.running;
-    const showPreview = live && running && media === "video";
+    const parked = !!status?.parked;
+    const videoLocked = !!running && !parked;
+    const showPreview = live && !parked && running && media === "video";
     const source = showPreview ? preview : vClusters;
     const clusters = media === "image" ? iClusters
       : filterGroups(source,tab,filters,quality,keeperOf);
@@ -1065,7 +1069,7 @@
 
     return e("div", { className: "pdc-page" },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.17.0" : "Partial Duplicate Checker · 0.17.0"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.17.1" : "Partial Duplicate Checker · 0.17.1"),
         sampleMode ? e("p", {className:"pdc-sub"}, "Test sample · No deletion or metadata changes · ",
           e("a",{href:"/partial-duplicates"},"Back to main index")) :
         e("p", { className: "pdc-sub" },
@@ -1078,21 +1082,22 @@
         media === "video" && !running && e(Button,{disabled:pending||busy,onClick:()=>control("reconfirm")},"Confirm only"),
         media === "video" && !running && scan.reconfirm && ["interrupted","error"].includes(scan.phase) &&
           e(Button,{disabled:pending,onClick:()=>control("reconfirm",{resume:true})},"Resume checkpoint"),
+        parked && e(Button,{variant:"success",disabled:pending||busy||selected.size>0,title:"Clear selections or finish review before resuming",onClick:()=>control("reconfirm",{resume:true})},"Resume confirmation"),
         running && !scan.external_pause && scan.scope === "video" && scan.worker_alive && e(Button,{disabled:pending,
           onClick:()=>control("pause_video",{paused:!scan.pause_pending})},scan.pause_pending?"Resume":"Pause"),
-        running && media==="video" && scan.preview_revision>0 && e(Button,{onClick:()=>setLive(!live)},
+        running && !parked && media==="video" && scan.preview_revision>0 && e(Button,{onClick:()=>setLive(!live)},
           live?"Back to saved groups":"Preview · "+preview.length+" groups"),
         progress,
         running && jobId && !paused && !scan.reconfirm ? e(Button, { size: "sm", variant: "outline-danger", onClick: cancelScan,
           title: "Stops the job in Stash's own Job Queue (same as cancelling it from there)" },
           "Cancel scan") : null,
-        (status && status.running && status.worker_alive === false)
+        (status && !parked && status.running && status.worker_alive === false)
           ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, "Reset stuck scan") : null,
         !sampleMode && e(Button, { size: "sm", variant: showSettings ? "secondary" : "outline-secondary", className: "pdc-help-btn",
-          onClick: () => setShowSettings((v) => !v) }, e(Icon, { icon: FA.faCog || FA.faGear }), " Settings"),
+          disabled:parked, onClick: () => setShowSettings((v) => !v) }, e(Icon, { icon: FA.faCog || FA.faGear }), " Settings"),
         !sampleMode && e(Button, { size: "sm", variant: showHelp ? "info" : "outline-info",
           onClick: () => setShowHelp((v) => !v) }, showHelp ? "Hide help" : "Help")),
-      history && e(HistoryDialog,{data:history,close:()=>setHistory(null),busy,locked:running,next:openHistory,restore:(a,b)=>decide("restore",a,b)}),
+      history && e(HistoryDialog,{data:history,close:()=>setHistory(null),busy,locked:videoLocked,next:openHistory,restore:(a,b)=>decide("restore",a,b)}),
       merge && e(MergeDialog,{plan:merge,close:()=>setMerge(null),apply:applyMerge,busy,error:mergeError,blocked:sampleMode||running}),
       showPreview && e('p',{role:'status'},'Provisional matches · comparison only. Final groups may change.'),
       showHelp ? e("div", { className: "pdc-help" },
@@ -1146,6 +1151,9 @@
             e("a", { href: "/settings?tab=plugins" }, "Settings > Plugins"),
             "; gallery dry-run / skip toggles live in the Images toolbar."));
       })() : null,
+      parked && media==="video" && e("div",{className:"pdc-note"},
+        "Checkpoint saved · Ignore a match to hide a pair without deleting files. Select + Delete permanently removes the selected videos from disk. Resume skips removed scenes and ignored pairs."),
+      scan.omitted>0 && e("p",null,scan.omitted+" pairs skipped after review or library changes."),
       scan.external_pause && running && e("p",{className:"pdc-note"},
         "This worker was suspended on the host. Its progress is saved. Stash queue controls do not apply."),
       (scan.errors || scan.confirm_failed) ? e("details", { className:"pdc-issues" },
@@ -1223,8 +1231,8 @@
       !showPreview && selected.size > 0
         ? e("div", { className: "pdc-delbar" },
             e("span", null, `${selected.size} selected`, media==='video'?' · '+estimate([...selected].filter(id=>!vClusters.some(c=>keeperOf(c)===id)),quality):null),
-            e(Button, { variant: "danger", size: "sm", disabled: sampleMode || busy || (running && media==='video'), onClick: deleteSelected },
-              busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s)`),
+            e(Button, { variant: "danger", size: "sm", disabled: sampleMode || busy || pending || (videoLocked && media==='video'), onClick: deleteSelected },
+              busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s) from disk`),
             e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, "Clear"))
         : null,
       clusters.length === 0
@@ -1239,7 +1247,7 @@
                     onSetKeeper: setKeeper, onDeleteCluster: deleteImgCluster, busy }))
                 : visibleClusters.map((c) => e(VideoCard, { key: c.parent.scene_id, cluster: c,
                     keeperId: keeperOf(c), keepLabel: keepLabelFor(c), dates, quality, selected,
-                    manual: keepMode === "MANUAL", busy, locked: !!running,
+                    manual: keepMode === "MANUAL", busy, locked: videoLocked||busy||pending,
                     onToggle: toggle, onAll: selAll, onSetKeeper: setVKeeper, onIgnore:(a,b)=>decide("ignore",a,b), onTransfer: transferMeta }))),
             clusters.length > visibleCount
               ? e("div", { className: "pdc-loadmore" },
@@ -1278,5 +1286,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.17.0)`);
+  console.log(`${LOG} plugin loaded (v0.17.1)`);
 })();

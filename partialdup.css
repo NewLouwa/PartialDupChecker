@@ -321,3 +321,7 @@
 .pdc-diff > * {padding:.6rem;overflow-wrap:anywhere;white-space:pre-wrap;border-bottom:1px solid #425363}
 .pdc-diff label {cursor:pointer}
 .pdc-diff span:nth-child(3n) {color:#a6f1dd;background:#193b36}
+
+.pdc-pairlist summary {display:list-item;padding:.4rem .65rem;background:#253846;border-radius:.35rem;color:#cde7fa;width:fit-content}
+.pdc-page .btn-outline-secondary {color:#b9cede;border-color:#7892a7}
+.pdc-delbar {flex-wrap:wrap}

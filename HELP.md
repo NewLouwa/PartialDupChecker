@@ -185,3 +185,14 @@ only the proposed values you want. Lists add missing entries, existing scalar
 values are replaced only if selected. A changed preview must be reopened.
 Applying a merge never renames or deletes files. The test sample supports
 preview, local decisions and restore. Stash metadata updates are disabled there.
+
+## Review during saved confirmation pauses
+
+When the confirmation shows Checkpoint saved, review the last published
+groups. Ignore a match hides a pair until restored from History. Select
+and Delete remove the chosen scenes and their files permanently after
+confirmation. The test sample never allows real deletion. During a saved
+pause, changed or multi-file scenes are refused. Clear the selection before
+resuming. Resume confirmation reuses cached results and skips missing or
+changed videos and ignored pairs. Ordinary scans and host-level suspensions
+do not enable deletion. Keep your matching settings unchanged until completion.

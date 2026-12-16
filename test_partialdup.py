@@ -557,6 +557,53 @@ class MatchScaleTests(unittest.TestCase):
             self.assertEqual(deep.call_count, 3)
             self.assertEqual(st["groups"], 3)
 
+    def test_review_parked_delete_and_exclude_then_resume(self):
+        import reconfirm, sqlite3
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        for i in (1, 2, 3, 4):
+            self._insert(conn, i, self.vocab[:20])
+        partialdup._match_and_classify(conn, partialdup.DEFAULT_CONFIG)
+        cp = _TMP_DB + ".reconfirm.sqlite"
+        if os.path.exists(cp):
+            os.remove(cp)
+        partialdup._set_status(conn,phase="enumerating",worker_pid=os.getpid(),running=True,reconfirm=True)
+        def decode(db,i,cfg,ff,cache):
+            if i==2:
+                partialdup.action_pause({"paused":True})
+            return _segs(self.vocab[:20])
+        with patch.object(partialdup, "_ffmpeg_paths", return_value=("ff",None)), \
+             patch.object(partialdup, "_deep_segments", side_effect=decode):
+            self.assertTrue(reconfirm.reconfirm(conn,{1,2,3,4},cp,owned=True)["paused"])
+        st=partialdup.action_scan_status({})
+        self.assertTrue(st["parked"] and st["paused"])
+        self.assertEqual(st["confirmed"],1)
+        partialdup.action_review(dict(kind="ignore",a=2,b=3))
+        def fake(sc,q,v):
+            if "mutation" in q:
+                return {"sceneDestroy": True}
+            return {"findScene":{"files":[dict(path="/x/4.mp4",fingerprints=[dict(type="oshash",value="h4")])]}}
+        with patch.object(partialdup,"_SERVER_CONNECTION",{"Port":9999}),patch.object(partialdup,"_gql_data",fake):
+            self.assertEqual(partialdup.action_delete_scenes(dict(scene_ids=[4]))["deleted"],[4])
+        partialdup._set_status(conn,phase="enumerating",worker_pid=os.getpid(),running=True,reconfirm=True)
+        with patch.object(partialdup,"_ffmpeg_paths", return_value=("ff",None)), \
+             patch.object(partialdup,"_deep_segments",return_value=_segs(self.vocab[:20])) as deep:
+            reconfirm.reconfirm(conn,{1,2,3},cp,owned=True)
+        self.assertEqual([x.args[1] for x in deep.call_args_list],[3])
+        self.assertEqual(partialdup.action_scan_status({})["omitted"],4)
+        self.assertEqual(partialdup.action_results({})["total"],2)
+        self.assertFalse(conn.execute("SELECT 1 FROM groups WHERE scene_a=4 OR scene_b=4").fetchone())
+        self.assertEqual(partialdup.action_history({})["ignored"],[[2,3]])
+
+    def test_stash_false_is_not_deletion(self):
+        db=partialdup._connect()
+        self.addCleanup(db.close)
+        self._insert(db,1,self.vocab[:20])
+        with patch.object(partialdup,"_SERVER_CONNECTION",{"Port":9999}), \
+             patch.object(partialdup,"_gql_data",return_value={"sceneDestroy":False}):
+            self.assertEqual(partialdup.action_delete_scenes(dict(scene_ids=[1]))["deleted"],[])
+        self.assertTrue(db.execute("SELECT 1 FROM scenes WHERE scene_id=1").fetchone())
+
     def test_zero_budget_and_positive_limit(self):
         conn = partialdup._connect()
         self.addCleanup(conn.close)

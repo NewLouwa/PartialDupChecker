@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.17.0"
+VERSION = "0.17.1"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -1491,10 +1491,18 @@ def action_set_config(args):
         conn.close()
 
 
+class ConfirmationParked(Exception):
+    """Cooperative pause after SQLite committed the last completed work."""
+
+
 def _pause_point(conn, st):
     if not st.get("running") or st.get("worker_pid") != os.getpid() or st.get("scope") != "video":
         return
     while _meta_get(conn, "pause_for") == st.get("started_at") and st.get("started_at"):
+        if st.get("reconfirm") and st.get("checkpoint_ready") and st.get("phase") == "confirming":
+            st.update(parked=True, paused=True, worker_pid=None)
+            _meta_set(conn,"scan_status",st)
+            raise ConfirmationParked()
         if not st.get("paused"):
             st["paused"] = True
             _meta_set(conn, "scan_status", st)
@@ -1543,6 +1551,8 @@ class Preview:
 
 
 def _occupied(st):
+    if st.get("parked"):
+        return True
     return st.get("running") and (_pid_alive(st.get("worker_pid")) or
         (st.get("phase") in ("starting", "img-starting") and time.time() - st["started_at"] < 30))
 
@@ -1555,7 +1565,7 @@ def action_reconfirm(args):
         cfg = _get_config(conn)
         conn.execute("BEGIN IMMEDIATE")
         old = _meta_get(conn, "scan_status", {})
-        if _occupied(old):
+        if _occupied(old) and not (old.get("parked") and args.get("resume") is True):
             raise PdcError("A job is already running")
         if cfg["mode"] != "hybrid":
             raise PdcError("Choose Hybrid mode first")
@@ -1567,6 +1577,8 @@ def action_reconfirm(args):
         resume = args.get("resume") is True
         if resume and (not old.get("reconfirm") or old.get("phase") == "done"):
             raise PdcError("No interrupted confirmation")
+        if resume and not os.path.isfile(_db_path()+".reconfirm.sqlite"):
+            raise PdcError("Checkpoint unavailable. Existing results preserved.")
         _set_status(conn, phase="starting", running=True, reconfirm=True)
         try:
             pid = _spawn_worker(_SERVER_CONNECTION, "resume" if resume else "reconfirm")
@@ -1597,7 +1609,7 @@ def _recheck(sc, resume):
             raise PdcError("Checkpoint unavailable. Start a fresh confirmation.")
         if not resume:
             with sqlite3.connect(cp) as cache:
-                cache.executescript("DROP TABLE IF EXISTS job; DROP TABLE IF EXISTS result; DROP TABLE IF EXISTS cache;")
+                cache.executescript("DROP TABLE IF EXISTS inputs; DROP TABLE IF EXISTS job; DROP TABLE IF EXISTS result; DROP TABLE IF EXISTS cache;")
             cache.close()
         reconfirm.reconfirm(conn, active, cp, owned=True)
     except Exception as exc:
@@ -1624,6 +1636,9 @@ def action_scan_status(args):
         st = _meta_get(conn, "scan_status", {}) or {}
         st["pause_pending"] = bool(st.get("started_at") and _meta_get(conn, "pause_for") == st["started_at"])
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
+        if st.get("parked"):
+            st.update(phase="confirming", running=True, paused=True, pause_pending=False)
+            return st
         if st.get("running") and st["worker_alive"] and _process_paused(st["worker_pid"]):
             st.update(paused=True, external_pause=True)
         if st.get("running") and not st.get("worker_pid") and time.time() - st.get("started_at", 0) > 30:
@@ -1682,6 +1697,8 @@ def action_reset(args):
     check wrongly reports it alive and blocks new scans)."""
     conn = _connect()
     try:
+        if _meta_get(conn, "scan_status", {}).get("parked"):
+            raise PdcError("Resume the saved confirmation instead of resetting it.")
         _set_status(conn, running=False, phase="reset", worker_pid=None, error=None)
         return {"reset": True}
     finally:
@@ -1743,6 +1760,9 @@ def action_review(args):
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            st = _meta_get(db,"scan_status",{})
+            if st.get("running") and not st.get("parked"):
+                raise PdcError("Wait until the confirmation is paused")
             if kind == "restore":
                 changed = db.execute("DELETE FROM ignored_pairs WHERE lo=? AND hi=?", (lo, hi))
                 if not changed.rowcount:
@@ -1864,48 +1884,57 @@ def action_clusters(args):
 
 
 def action_delete_scenes(args):
-    """Delete the given scenes from Stash (optionally their files), then purge
-    them from the index so clusters refresh without a re-scan. DESTRUCTIVE —
-    only ever invoked from the UI's explicit, confirmed selection."""
-    ids = args.get("scene_ids") or []
-    if not isinstance(ids, list) or not ids:
-        raise PdcError("scene_ids (non-empty list) required")
-    delete_file = bool(args.get("delete_file", True))
-    if not _SERVER_CONNECTION:
-        raise PdcError("no server_connection (run inside Stash)")
-    sc = _SERVER_CONNECTION
-
+    """Serialize each explicit deletion with Resume, and require a positive response."""
+    ids = args.get("scene_ids")
+    if not isinstance(ids,list) or not ids or any(type(i) is not int or i<=0 for i in ids):
+        raise PdcError("scene_ids (non-empty list of integers) required")
+    if not _SERVER_CONNECTION or PLUGIN_ID == "pdc_preview_016":
+        raise PdcError("Video deletion unavailable")
+    delete_file = args.get("delete_file", True) is True
     deleted, failed = [], []
-    for sid in ids:
-        try:
-            _gql_data(
-                sc,
-                "mutation($i:SceneDestroyInput!){sceneDestroy(input:$i)}",
-                {"i": {"id": str(sid), "delete_file": delete_file,
-                       "delete_generated": True}},
-            )
-            deleted.append(int(sid))
-        except Exception as e:
-            failed.append({"scene_id": sid, "error": str(e)})
-
-    if deleted:
-        conn = _connect()
-        try:
-            q = ",".join("?" * len(deleted))
-            with conn:
-                for sid in deleted:
-                    _decision(conn, "delete_file" if delete_file else "remove_scene", sid)
-                conn.execute(f"DELETE FROM scenes WHERE scene_id IN ({q})", deleted)
-                conn.execute(f"DELETE FROM segments WHERE scene_id IN ({q})", deleted)
-                conn.execute(f"DELETE FROM hash_bands WHERE scene_id IN ({q})", deleted)
-                conn.execute(
-                    f"DELETE FROM groups WHERE scene_a IN ({q}) OR scene_b IN ({q})",
-                    deleted + deleted,
-                )
-        finally:
-            conn.close()
-    _log(f"delete_scenes: deleted {len(deleted)}, failed {len(failed)}, files={delete_file}")
-    return {"deleted": deleted, "failed": failed, "delete_file": delete_file}
+    conn = _connect()
+    try:
+        for sid in dict.fromkeys(ids):
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    st = _meta_get(conn,"scan_status",{})
+                    if st.get("running") and not st.get("parked"):
+                        raise PdcError("Wait for the confirmation to save its pause before deleting.")
+                    if st.get("parked"):
+                        if not os.path.isfile(_db_path()+".reconfirm.sqlite"):
+                            raise PdcError("Missing confirmation checkpoint")
+                        if not conn.execute("SELECT 1 FROM groups WHERE (scene_a=? OR scene_b=?) "
+                                "AND NOT EXISTS (SELECT 1 FROM ignored_pairs WHERE "
+                                "lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))", (sid,sid)).fetchone():
+                            raise PdcError("Scene is no longer in the review list")
+                        indexed = conn.execute("SELECT path,file_hash FROM scenes WHERE scene_id=?", (sid,)).fetchone()
+                        live = _gql_data(_SERVER_CONNECTION,
+                            "query($id:ID!){findScene(id:$id){files{path duration fingerprints{type value}}}}",
+                            {"id":str(sid)})
+                        files = (live.get("findScene") or {}).get("files") or []
+                        if not indexed or len(files)!=1 or files[0].get("path")!=indexed["path"]:
+                            raise PdcError("File changed or multiple files attached. Review this scene in Stash.")
+                        f = files[0]
+                        fp = {x["type"]:x["value"] for x in f.get("fingerprints") or []}
+                        key = _file_hash(dict(f,oshash=fp.get("oshash"),phash=fp.get("phash")))
+                        if not (indexed["file_hash"] or "").startswith(key+"|"):
+                            raise PdcError("File fingerprint changed. Refresh the index.")
+                    result = _gql_data(_SERVER_CONNECTION,
+                        "mutation($i:SceneDestroyInput!){sceneDestroy(input:$i)}",
+                        {"i":{"id":str(sid),"delete_file":delete_file,"delete_generated":True}})
+                    if result.get("sceneDestroy") is not True:
+                        raise PdcError("Stash did not confirm deletion")
+                    _decision(conn,"delete_file" if delete_file else "remove_scene",sid)
+                    for table in ("scenes","segments","hash_bands"):
+                        conn.execute(f"DELETE FROM {table} WHERE scene_id=?", (sid,))
+                    conn.execute("DELETE FROM groups WHERE scene_a=? OR scene_b=?", (sid,sid))
+                deleted.append(sid)
+            except Exception as exc:
+                failed.append({"scene_id":sid,"error":str(exc)})
+    finally:
+        conn.close()
+    return {"deleted":deleted,"failed":failed}
 
 
 def action_scan_images(args):
