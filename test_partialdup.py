@@ -468,6 +468,71 @@ class MatchScaleTests(unittest.TestCase):
         cfg["max_bucket"] = 4
         self.assertEqual(partialdup._candidate_pairs(data, cfg), [])
 
+    def test_preview_batches_and_isolation(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        partialdup._set_status(conn, phase="enumerating")
+        res = partialdup._match_pair(_segs(self.vocab[:20]), _segs(self.vocab[:20]),
+                                     partialdup.DEFAULT_CONFIG)
+        preview = partialdup.Preview(conn)
+        for i in range(1, 20):
+            preview.add(i, i + 1, res, i, 50)
+        self.assertEqual(partialdup.action_clusters({"preview": True})["count"], 0)
+        preview.add(20, 21, res, 20, 50)
+        cluster = partialdup.action_clusters({"preview": True})["clusters"][0]
+        self.assertEqual(len(cluster["edges"]), 20)
+        self.assertEqual(cluster["edges"][0]["runs"], res["ranges"])
+        self.assertEqual(partialdup.action_clusters({})["count"], 0)
+        preview.last -= 301
+        preview.add(21, 22, res, 21, 50)
+        self.assertEqual(partialdup.action_scan_status({})["preview_revision"], 21)
+        partialdup._set_status(conn, phase="starting", started_at=1)
+        self.assertEqual(partialdup.action_clusters({"preview": True})["count"], 0)
+
+    def test_pause_resume_and_double_start(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        with self.assertRaises(partialdup.PdcError):
+            partialdup.action_pause({"paused": True})
+        partialdup._set_status(conn, phase="enumerating", worker_pid=os.getpid(), running=True)
+        with patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 9999}):
+            with self.assertRaises(partialdup.PdcError):
+                partialdup.action_reconfirm({})
+        self.assertTrue(partialdup.action_pause({"paused": True})["pause_pending"])
+
+        def resume(_):
+            self.assertTrue(partialdup.action_scan_status({})["paused"])
+            partialdup.action_pause({"paused": False})
+
+        with patch.object(partialdup.time, "sleep", side_effect=resume):
+            partialdup._set_status(conn, scenes_done=1)
+        st = partialdup.action_scan_status({})
+        self.assertFalse(st.get("paused"))
+        self.assertFalse(st["pause_pending"])
+        self.assertEqual(st["scenes_done"], 1)
+
+    def test_ui_recheck_skips_changed_scenes_and_resumes(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        for i in (1, 2, 3):
+            self._insert(conn, i, self.vocab[:20])
+        partialdup._match_and_classify(conn, partialdup.DEFAULT_CONFIG)
+        scenes = [dict(id=i, path=f"/x/{i}.mp4", oshash=f"h{i}" if i != 3 else "changed")
+                  for i in (1, 2, 3)]
+        with patch.object(partialdup, "_enumerate_scenes", return_value=scenes), \
+             patch.object(partialdup, "_ffmpeg_paths", return_value=("ffmpeg", None)), \
+             patch.object(partialdup, "_index_scene", side_effect=AssertionError), \
+             patch.object(partialdup, "_deep_segments", side_effect=[
+                 _segs(self.vocab[:20]), RuntimeError("interruption"), _segs(self.vocab[:20])]) as deep:
+            partialdup._recheck({}, False)
+            self.assertEqual(partialdup.action_scan_status({})["phase"], "error")
+            partialdup._recheck({}, True)
+            st = partialdup.action_scan_status({})
+            self.assertEqual(st["phase"], "done", st)
+            self.assertEqual(st["confirmed"], 1)
+            self.assertEqual(deep.call_count, 3)
+            self.assertEqual(st["groups"], 3)
+
     def test_zero_budget_and_positive_limit(self):
         conn = partialdup._connect()
         self.addCleanup(conn.close)

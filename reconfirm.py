@@ -21,12 +21,12 @@ def snapshot(db, active, cfg):
     return hashlib.sha256(signature.encode()).hexdigest(), scenes, groups
 
 
-def reconfirm(db, active, checkpoint):
+def reconfirm(db, active, checkpoint, owned=False):
     cfg = p._get_config(db)
     ffmpeg, _ = p._ffmpeg_paths(cfg)
     if not ffmpeg or cfg["mode"] != "hybrid" or not active:
         raise ValueError("Require FFmpeg, hybrid mode and active scene IDs")
-    if p.action_scan_status({}).get("running"):
+    if not owned and p.action_scan_status({}).get("running"):
         raise RuntimeError("Another scan is running")
     token, scenes, groups = snapshot(db, active, cfg)
     modes = {s[0]: s[3] for s in scenes}
@@ -55,7 +55,8 @@ def reconfirm(db, active, checkpoint):
             return data
 
         status(phase="shortlisting", running=True, worker_pid=pid, scope="video",
-               started_at=time.time(), finished_at=None, confirmation_stop=None,
+               started_at=p._meta_get(db, 'scan_status')['started_at'] if owned else time.time(),
+               reconfirm=owned, preview_revision=0, finished_at=None, confirmation_stop=None,
                confirmed=0, confirm_total=0, deep_scenes=0, confirm_failed=0,
                shortlist_done=0, groups=len(groups))
         try:
@@ -72,6 +73,7 @@ def reconfirm(db, active, checkpoint):
                 with cp:
                     cp.execute("INSERT INTO job VALUES(?,?)", (token, json.dumps(pairs)))
             status(phase="confirming", confirm_total=len(pairs))
+            preview = p.Preview(db)
             failed = 0
             for n, (a, b) in enumerate(pairs, 1):
                 row = cp.execute("SELECT data FROM result WHERE a=? AND b=?", (a, b)).fetchone()
@@ -82,6 +84,7 @@ def reconfirm(db, active, checkpoint):
                     res = p._match_pair(x, y, cfg) if x and y else "failed"
                     with cp:
                         cp.execute("INSERT INTO result VALUES(?,?,?)", (a, b, json.dumps(res)))
+                preview.add(a, b, res, n, len(pairs))
                 failed += res == "failed"
                 status(confirmed=n, confirm_failed=failed,
                        deep_scenes=cp.execute("SELECT count(*) FROM cache").fetchone()[0])

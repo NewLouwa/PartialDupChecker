@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.15.0"
+VERSION = "0.16.0-dev"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -427,6 +427,7 @@ def _set_status(conn, **fields):
     st.update(fields)
     st["updated_at"] = time.time()
     _meta_set(conn, "scan_status", st)
+    _pause_point(conn, st)
     return st
 
 
@@ -1019,6 +1020,7 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None, active=N
         _set_status(conn, confirm_total=len(todo), confirmed=0)
         confirmed = 0
         stopped = None
+        preview = Preview(conn)
         for lo, hi in todo:
             if budget_s > 0 and time.monotonic() - t0 > budget_s:
                 stopped = "time-budget"
@@ -1038,7 +1040,8 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None, active=N
                 else:
                     results.pop((lo, hi), None)  # deep ran, no match → drop
             confirmed += 1
-            if confirmed % 5 == 0 or confirmed == 1:
+            preview.add(lo, hi, r if dlo and dhi else None, confirmed, len(todo))
+            if confirmed % 5 == 0 or confirmed == 1 or _meta_get(conn, "pause_for"):
                 _progress(0.92 + 0.07 * confirmed / max(1, len(todo)))
                 _set_status(conn, confirmed=confirmed, deep_scenes=len(deep_cache))
         _set_status(conn, confirmed=confirmed, deep_scenes=len(deep_cache),
@@ -1057,7 +1060,7 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None, active=N
     return len(results)
 
 
-def _clusters(conn):
+def _clusters(conn, rows=None):
     """Group the pairwise matches into clusters keyed by the LARGEST video.
 
     Pairwise groups form a graph (longer↔shorter). We take connected components;
@@ -1068,8 +1071,9 @@ def _clusters(conn):
     """
     from collections import defaultdict
 
-    rows = [dict(r) for r in conn.execute(
-        "SELECT level, scene_a, scene_b, confidence, coverage_b, runs_json FROM groups")]
+    if rows is None:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT level, scene_a, scene_b, confidence, coverage_b, runs_json FROM groups")]
     if not rows:
         return []
 
@@ -1122,6 +1126,8 @@ def _clusters(conn):
             })
         kids.sort(key=lambda c: (order.get(c["level"], 3), -(c["confidence"] or 0)))
         clusters.append({
+            "edges": [dict(a=a, b=b, runs=json.loads(r["runs_json"] or "[]"), level=r["level"])
+                      for (a, b), r in edge_by_pair.items() if a in members],
             "parent": {"scene_id": parent_sid, "meta": meta.get(parent_sid)},
             "members": kids,
             "size": len(kids),
@@ -1474,11 +1480,122 @@ def action_set_config(args):
         conn.close()
 
 
+def _pause_point(conn, st):
+    if not st.get("running") or st.get("worker_pid") != os.getpid() or st.get("scope") != "video":
+        return
+    while _meta_get(conn, "pause_for") == st.get("started_at") and st.get("started_at"):
+        if not st.get("paused"):
+            st["paused"] = True
+            _meta_set(conn, "scan_status", st)
+        time.sleep(0.5)
+        if _meta_get(conn, "scan_status", {}).get("started_at") != st["started_at"]:
+            raise PdcError("Worker no longer owns this scan")
+    if st.pop("paused", False):
+        _meta_set(conn, "scan_status", st)
+
+
+def action_pause(args):
+    conn = _connect()
+    try:
+        st = action_scan_status({})
+        if not st.get("running") or st.get("scope") != "video" or not st.get("worker_alive"):
+            raise PdcError("No active video job")
+        if type(args.get("paused")) is not bool:
+            raise PdcError("Expected paused boolean")
+        _meta_set(conn, "pause_for", st["started_at"] if args["paused"] else None)
+        return action_scan_status({})
+    finally:
+        conn.close()
+
+
+class Preview:
+    """Expose confirmed pairs separately from the last committed result."""
+    def __init__(self, conn):
+        self.conn = conn
+        self.rows = []
+        self.last = time.perf_counter()
+        self.start = _meta_get(conn, "scan_status", {}).get("started_at")
+
+    def add(self, a, b, res, n, total):
+        if isinstance(res, dict):
+            if res["swap"]:
+                a, b = b, a
+            self.rows.append(dict(scene_a=a, scene_b=b, level=res["level"],
+                                  confidence=res["confidence"], coverage_b=res["coverage_b"],
+                                  runs_json=json.dumps(res["ranges"])))
+        if n % 20 == 0 or n == total or time.perf_counter() - self.last >= 300:
+            _meta_set(self.conn, "preview", dict(start=self.start, rows=self.rows))
+            _set_status(self.conn, preview_revision=n)
+            self.last = time.perf_counter()
+
+
+def _occupied(st):
+    return st.get("running") and (_pid_alive(st.get("worker_pid")) or
+        (st.get("phase") in ("starting", "img-starting") and time.time() - st["started_at"] < 30))
+
+
+def action_reconfirm(args):
+    if not _SERVER_CONNECTION:
+        raise PdcError("Stash connection required")
+    conn = _connect()
+    try:
+        cfg = _get_config(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        old = _meta_get(conn, "scan_status", {})
+        if _occupied(old):
+            raise PdcError("A job is already running")
+        if cfg["mode"] != "hybrid":
+            raise PdcError("Choose Hybrid mode first")
+        resume = args.get("resume") is True
+        if resume and (not old.get("reconfirm") or old.get("phase") == "done"):
+            raise PdcError("No interrupted confirmation")
+        _set_status(conn, phase="starting", running=True, reconfirm=True)
+        try:
+            pid = _spawn_worker(_SERVER_CONNECTION, "resume" if resume else "reconfirm")
+        except Exception:
+            _set_status(conn, phase="error", running=False, error="Could not start confirmation")
+            raise
+        return {"started": True, "worker_pid": pid}
+    finally:
+        conn.close()
+
+
+def _recheck(sc, resume):
+    import reconfirm
+    conn = _connect()
+    cp = _db_path() + ".reconfirm.sqlite"
+    try:
+        _set_status(conn, running=True, phase="enumerating", worker_pid=os.getpid(), reconfirm=True)
+        indexed = {i: (h, path) for i, h, path in conn.execute(
+            "SELECT scene_id,file_hash,path FROM scenes WHERE n_segments > 0")}
+        active = set()
+        for scene in _enumerate_scenes(sc):
+            h, path = indexed.get(scene["id"], ("", None))
+            if scene["path"] == path and (h or "").startswith(_file_hash(scene) + "|"):
+                active.add(scene["id"])
+        if not active:
+            raise PdcError("No unchanged indexed scenes")
+        if resume and not os.path.isfile(cp):
+            raise PdcError("Checkpoint unavailable. Start a fresh confirmation.")
+        if not resume:
+            with sqlite3.connect(cp) as cache:
+                cache.executescript("DROP TABLE IF EXISTS job; DROP TABLE IF EXISTS result; DROP TABLE IF EXISTS cache;")
+            cache.close()
+        reconfirm.reconfirm(conn, active, cp, owned=True)
+    except Exception as exc:
+        _set_status(conn, running=False, phase="error", error=str(exc))
+    finally:
+        conn.close()
+
+
 def action_scan_status(args):
     conn = _connect()
     try:
         st = _meta_get(conn, "scan_status", {}) or {}
+        st["pause_pending"] = bool(st.get("started_at") and _meta_get(conn, "pause_for") == st["started_at"])
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
+        if st.get("running") and not st.get("worker_pid") and time.time() - st.get("started_at", 0) > 30:
+            st.update(running=False, phase="interrupted")
         if st.get("running") and st.get("worker_pid") and not st["worker_alive"]:
             st.update(running=False, phase="interrupted")
         return st
@@ -1495,7 +1612,7 @@ def action_scan(args):
     conn = _connect()
     try:
         st = _meta_get(conn, "scan_status", {}) or {}
-        if st.get("running") and _pid_alive(st.get("worker_pid")):
+        if _occupied(st):
             return {"started": False, "reason": "already running", "status": st}
         if not _SERVER_CONNECTION:
             raise PdcError("no server_connection (run inside Stash)")
@@ -1581,7 +1698,12 @@ def action_clusters(args):
     """Return matches clustered under the largest video (parent) of each group."""
     conn = _connect()
     try:
-        clusters = _clusters(conn)
+        rows = None
+        if args.get("preview"):
+            data = _meta_get(conn, "preview", {})
+            start = _meta_get(conn, "scan_status", {}).get("started_at")
+            rows = data.get("rows", []) if data.get("start") == start else []
+        clusters = _clusters(conn, rows)
         return {"count": len(clusters), "clusters": clusters}
     finally:
         conn.close()
@@ -1635,7 +1757,7 @@ def action_scan_images(args):
     conn = _connect()
     try:
         st = _meta_get(conn, "scan_status", {}) or {}
-        if st.get("running") and _pid_alive(st.get("worker_pid")):
+        if _occupied(st):
             return {"started": False, "reason": "already running", "status": st}
         if not _SERVER_CONNECTION:
             raise PdcError("no server_connection (run inside Stash)")
@@ -1990,7 +2112,7 @@ def _guard_running():
     conn = _connect()
     try:
         st = _meta_get(conn, "scan_status", {}) or {}
-        return bool(st.get("running") and _pid_alive(st.get("worker_pid")))
+        return bool(_occupied(st))
     finally:
         conn.close()
 
@@ -2151,6 +2273,8 @@ ACTIONS = {
     "set_config": action_set_config,
     "reset_config": action_reset_config,
     "scan": action_scan,
+    "pause_video": action_pause,
+    "reconfirm": action_reconfirm,
     "scan_status": action_scan_status,
     "results": action_results,
     "clusters": action_clusters,
@@ -2196,7 +2320,10 @@ def main():
     # Detached worker is not a request/response action — it runs the pipeline and
     # writes progress to the DB until done.
     if action == "__worker":
-        if args.get("kind") == "images":
+        if args.get("kind") in ("reconfirm", "resume"):
+            sys.modules["partialdup"] = sys.modules[__name__]
+            _recheck(_SERVER_CONNECTION, args["kind"] == "resume")
+        elif args.get("kind") == "images":
             _worker_loop_images(_SERVER_CONNECTION)
         else:
             _worker_loop(_SERVER_CONNECTION)
