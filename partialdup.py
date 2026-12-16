@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.17.0"
+VERSION = "0.18.0-test.1"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -596,9 +596,57 @@ def _sprite_timeline(scene, server_connection):
     return timeline
 
 
-def _ffmpeg_timeline(path, interval_s, ffmpeg, timeout=600):
+def _decode_progress(conn, sid, duration):
+    """Report FFmpeg output position independently of cooperative pause points."""
+    def report(position):
+        _meta_set(conn, "decode_progress", None if position is None else {
+            "scene_id": sid, "seconds": position, "duration": duration,
+            "pid": os.getpid(), "updated_at": time.time()})
+    return report
+
+
+def _run_decoder(cmd, timeout, report):
+    import subprocess
+    if report is None:
+        return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    with tempfile.TemporaryDirectory(prefix="pdc-progress-") as folder:
+        path = os.path.join(folder, "progress")
+        cmd = [cmd[0], "-nostats", "-progress", path, *cmd[1:]]
+        deadline = time.monotonic() + timeout
+        report(0)
+        try:
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    offset = 0
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(cmd, timeout)
+                        try:
+                            out, err = proc.communicate(timeout=min(1.0, remaining))
+                            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+                        except subprocess.TimeoutExpired:
+                            if os.path.isfile(path):
+                                with open(path, "rb") as progress:
+                                    progress.seek(offset)
+                                    rows = progress.read().split(b"\n")
+                                offset += sum(len(line)+1 for line in rows[:-1])
+                                for line in reversed(rows[:-1]):
+                                    k, _, v = line.strip().partition(b"=")
+                                    if k == b"out_time_us" and v.isdigit():
+                                        report(int(v)/1000000)
+                                        break
+                except BaseException:
+                    proc.kill()
+                    proc.communicate()
+                    raise
+        finally:
+            report(None)
+
+
+def _ffmpeg_timeline(path, interval_s, ffmpeg, timeout=600, report=None):
     """Deep pass: sample 1 frame / interval_s, scaled to 32x32 gray, via a raw
-    pipe (no temp files, no Pillow) → ordered [(t_seconds, phash)] timeline.
+    pipe (raw frames stay in memory) → ordered [(t_seconds, phash)] timeline.
 
     A hard timeout bounds a single decode: a malformed/huge file could otherwise
     make ffmpeg hang and freeze the whole scan. On timeout the scene is skipped.
@@ -618,8 +666,7 @@ def _ffmpeg_timeline(path, interval_s, ffmpeg, timeout=600):
         "-f", "rawvideo", "pipe:1",
     ]
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              timeout=timeout)
+        proc = _run_decoder(cmd, timeout, report)
     except subprocess.TimeoutExpired:
         raise PdcError(f"ffmpeg timed out after {timeout}s: {path}")
     if proc.returncode != 0:
@@ -661,7 +708,8 @@ def _index_scene(conn, scene, pass_kind, cfg, server_connection, ffmpeg):
 
     if pass_kind == "deep":
         timeline = _ffmpeg_timeline(scene["path"], cfg["deep_interval_s"], ffmpeg,
-                                    cfg.get("ffmpeg_timeout_s", 600))
+                                    cfg.get("ffmpeg_timeout_s", 600),
+                                    _decode_progress(conn, sid, scene.get("duration")))
     else:
         timeline = _sprite_timeline(scene, server_connection)
 
@@ -941,10 +989,11 @@ def _deep_segments(conn, sid, cfg, ffmpeg, cache):
     back to None if it can't (caller then keeps the fast timeline)."""
     if sid in cache:
         return cache[sid]
-    row = conn.execute("SELECT path FROM scenes WHERE scene_id=?", (sid,)).fetchone()
+    row = conn.execute("SELECT path,duration FROM scenes WHERE scene_id=?", (sid,)).fetchone()
     try:
         tl = _ffmpeg_timeline(row["path"], cfg["deep_interval_s"], ffmpeg,
-                              cfg.get("ffmpeg_timeout_s", 600)) if row else []
+                              cfg.get("ffmpeg_timeout_s", 600),
+                              _decode_progress(conn,sid,row["duration"])) if row else []
         segs = [(i, t, h) for i, (t, h) in enumerate(tl)]
     except Exception as e:
         _log(f"deep-confirm scene {sid} failed: {e}")
@@ -1624,6 +1673,9 @@ def action_scan_status(args):
         st = _meta_get(conn, "scan_status", {}) or {}
         st["pause_pending"] = bool(st.get("started_at") and _meta_get(conn, "pause_for") == st["started_at"])
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
+        decode = _meta_get(conn, "decode_progress")
+        if st.get("running") and decode and decode["pid"] == st.get("worker_pid") and decode["updated_at"] >= st.get("started_at",0):
+            st["decode"] = decode
         if st.get("running") and st["worker_alive"] and _process_paused(st["worker_pid"]):
             st.update(paused=True, external_pause=True)
         if st.get("running") and not st.get("worker_pid") and time.time() - st.get("started_at", 0) > 30:

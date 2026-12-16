@@ -476,6 +476,16 @@ class MatchScaleTests(unittest.TestCase):
             with self.assertRaisesRegex(partialdup.PdcError, "NumPy"):
                 partialdup.action_reconfirm({})
 
+    @unittest.skipUnless(_find_ffmpeg(), "ffmpeg not available")
+    def test_live_decoder_progress(self):
+        updates=[]
+        cmd=[_find_ffmpeg(),"-v","error","-re","-f","lavfi","-i",
+             "testsrc2=size=32x32:rate=5","-t","2.4","-f","null","-"]
+        result=partialdup._run_decoder(cmd,10,updates.append)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertTrue(any(x and x>0 for x in updates))
+        self.assertIsNone(updates[-1])
+
     def test_stopped_process_is_not_a_stash_pause(self):
         conn = partialdup._connect()
         self.addCleanup(conn.close)
