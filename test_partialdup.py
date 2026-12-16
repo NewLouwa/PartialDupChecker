@@ -670,6 +670,51 @@ class ClusterTests(unittest.TestCase):
         self.conn.close()
         partialdup._SERVER_CONNECTION = None
 
+    def test_ignore_is_symmetric_survives_rebuild_and_can_be_restored(self):
+        partialdup.action_review(dict(kind="ignore", a=20, b=50))
+        self.assertEqual(partialdup.action_results({})["total"], 2)
+        self.assertFalse(partialdup.action_review(dict(kind="ignore", a=50, b=20))["changed"])
+        self.assertEqual(partialdup._clusters(self.conn)[0]["size"], 2)
+        with self.conn:
+            self.conn.execute("UPDATE groups SET scene_a=20,scene_b=50 WHERE scene_b=20")
+        self.assertEqual(partialdup.action_results({"level":"CUT"})["total"], 0)
+        self.assertEqual(partialdup.action_history({})["ignored"], [[20,50]])
+        partialdup.action_review(dict(kind="restore",a=50,b=20))
+        self.assertEqual(partialdup.action_results({})["total"], 3)
+        self.assertEqual([x["kind"] for x in partialdup.action_history({})["events"]], ["restore","ignore"])
+
+    def test_cannot_ignore_transitive_pair(self):
+        with self.assertRaises(partialdup.PdcError):
+            partialdup.action_review(dict(kind="ignore",a=100,b=20))
+
+    def test_selective_merge_and_stale_preview(self):
+        partialdup._SERVER_CONNECTION = {"Port":9999}
+        rows=[dict(id="50",title="Better",rating100=0,tags=[dict(id="2",name="New")]),
+              dict(id="100",title="Keep",rating100=75,tags=[dict(id="1",name="Old")])]
+        updates=[]
+        def fake(sc,query,v):
+            if "mutation" in query:
+                updates.append(v["i"])
+                return {"sceneUpdate":{"id":"100"}}
+            return {"findScenes":{"scenes":rows}}
+        with patch.object(partialdup,"_gql_data",fake):
+            plan=partialdup.action_preview_merge(dict(a=50,b=100))
+            self.assertFalse(updates)
+            self.assertEqual(plan["changes"][-1]["after"],["Old","New"])
+            for fields in [[], ["rename"], ["title","date"]]:
+                with self.assertRaises(partialdup.PdcError):
+                    partialdup.action_merge(dict(plan,fields=fields))
+            with patch.object(partialdup,"PLUGIN_ID","pdc_preview_016"):
+                with self.assertRaises(partialdup.PdcError):
+                    partialdup.action_merge(dict(plan,fields=["title"]))
+            partialdup.action_merge(dict(plan,fields=["tag_ids","rating100"]))
+            self.assertEqual(updates,[dict(id="100",tag_ids=["1","2"],rating100=0)])
+            rows[1]["title"]="Edited elsewhere"
+            with self.assertRaisesRegex(partialdup.PdcError,"Metadata changed"):
+                partialdup.action_merge(dict(plan,fields=["title"]))
+            self.assertEqual(len(updates),1)
+            self.assertEqual(partialdup.action_history({})["events"][0]["fields"],["tag_ids","rating100"])
+
     def test_cluster_parent_is_largest(self):
         cl = partialdup._clusters(self.conn)
         self.assertEqual(len(cl), 1)

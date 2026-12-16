@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.16.1"
+VERSION = "0.17.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -152,6 +152,13 @@ def _stash_cookies(server_connection):
 # SQLite index / state
 # --------------------------------------------------------------------------- #
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS ignored_pairs (
+    lo INTEGER NOT NULL, hi INTEGER NOT NULL, PRIMARY KEY(lo,hi)
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, a INTEGER NOT NULL,
+    b INTEGER, fields TEXT NOT NULL, at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
     k TEXT PRIMARY KEY,
     v TEXT
@@ -1076,6 +1083,8 @@ def _clusters(conn, rows=None):
     if rows is None:
         rows = [dict(r) for r in conn.execute(
             "SELECT level, scene_a, scene_b, confidence, coverage_b, runs_json FROM groups")]
+    ignored = set(map(tuple, conn.execute("SELECT lo,hi FROM ignored_pairs")))
+    rows = [r for r in rows if tuple(sorted((r["scene_a"],r["scene_b"]))) not in ignored]
     if not rows:
         return []
 
@@ -1128,7 +1137,7 @@ def _clusters(conn, rows=None):
             })
         kids.sort(key=lambda c: (order.get(c["level"], 3), -(c["confidence"] or 0)))
         clusters.append({
-            "edges": [dict(a=a, b=b, runs=json.loads(r["runs_json"] or "[]"), level=r["level"])
+            "edges": [dict(a=a, b=b, runs=json.loads(r["runs_json"] or "[]"), level=r["level"], confidence=r["confidence"])
                       for (a, b), r in edge_by_pair.items() if a in members],
             "parent": {"scene_id": parent_sid, "meta": meta.get(parent_sid)},
             "members": kids,
@@ -1686,9 +1695,10 @@ def action_results(args):
     offset = int(args.get("offset") or 0)
     conn = _connect()
     try:
-        where, params = "", []
+        where, params = ("WHERE NOT EXISTS (SELECT 1 FROM ignored_pairs "
+                         "WHERE lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))"), []
         if level:
-            where = "WHERE level = ?"
+            where += " AND level = ?"
             params.append(level)
         total = conn.execute(
             f"SELECT COUNT(*) FROM groups {where}", params
@@ -1715,6 +1725,127 @@ def action_results(args):
         return {"total": total, "limit": limit, "offset": offset, "groups": groups}
     finally:
         conn.close()
+
+
+def _decision(db, kind, a, b=None, fields=()):
+    db.execute("INSERT INTO decisions(kind,a,b,fields,at) VALUES(?,?,?,?,?)",
+               (kind, a, b, json.dumps(list(fields)), time.time()))
+
+
+def action_review(args):
+    """Only explicit direct matches can be dismissed. Keep the underlying graph."""
+    kind = args.get("kind")
+    a, b = args.get("a"), args.get("b")
+    if type(a) is not int or type(b) is not int or min(a, b) <= 0 or a == b:
+        raise PdcError("Expected two distinct scene IDs")
+    lo, hi = sorted((a, b))
+    db = _connect()
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if kind == "restore":
+                changed = db.execute("DELETE FROM ignored_pairs WHERE lo=? AND hi=?", (lo, hi))
+                if not changed.rowcount:
+                    raise PdcError("Pair already restored")
+            elif kind == "ignore":
+                if not db.execute("SELECT 1 FROM groups WHERE (scene_a=? AND scene_b=?) "
+                                  "OR (scene_a=? AND scene_b=?)", (a,b,b,a)).fetchone():
+                    raise PdcError("Pair no longer present")
+                changed = db.execute("INSERT OR IGNORE INTO ignored_pairs VALUES(?,?)", (lo, hi))
+                if not changed.rowcount:
+                    return {"changed": False}
+            elif kind != "keep":
+                raise PdcError("Unknown decision")
+            _decision(db, kind, a, b)
+        return {"changed": True}
+    finally:
+        db.close()
+
+
+def action_history(args):
+    db = _connect()
+    try:
+        before = int(args.get("before") or 0)
+        rows = [dict(r) for r in db.execute(
+            "SELECT * FROM decisions WHERE ?=0 OR id<? ORDER BY id DESC LIMIT 51", (before,before))]
+        for row in rows:
+            row["fields"] = json.loads(row["fields"])
+        return {"events": rows[:50], "more": len(rows)>50,
+                "ignored": [list(r) for r in db.execute("SELECT lo,hi FROM ignored_pairs ORDER BY lo,hi")]}
+    finally:
+        db.close()
+
+
+def _merge_plan(args):
+    import hashlib
+    a, b = args.get("a"), args.get("b")
+    if type(a) is not int or type(b) is not int or a == b or min(a,b) <= 0:
+        raise PdcError("Invalid source or destination")
+    if not _SERVER_CONNECTION:
+        raise PdcError("Stash connection required")
+    data = _gql_data(_SERVER_CONNECTION, """
+        query($ids:[Int!]){findScenes(scene_ids:$ids){scenes{
+          id title date details rating100 urls studio{id name} performers{id name} tags{id name}
+        }}}
+    """, {"ids":[a,b]})
+    scenes = {int(s["id"]):s for s in data["findScenes"]["scenes"]}
+    if a not in scenes or b not in scenes:
+        raise PdcError("Scene no longer available")
+    src, dst = scenes[a], scenes[b]
+    proposed, changes = {}, []
+    def add(key, before, after, value):
+        proposed[key] = value
+        changes.append(dict(field=key, before=before, after=after))
+
+    for key in ("title", "date", "details", "rating100"):
+        val = src.get(key)
+        if val not in (None, "") and val != dst.get(key):
+            add(key, dst.get(key), val, val)
+    old, new = dst.get("studio") or {}, src.get("studio") or {}
+    if new.get("id") and old.get("id") != new["id"]:
+        add("studio_id", old.get("name"), new.get("name") or new["id"], new["id"])
+    for key, field in (("performers","performer_ids"), ("tags","tag_ids")):
+        existing = {x["id"]:x["name"] for x in dst.get(key) or []}
+        merged = {**existing, **{x["id"]:x["name"] for x in src.get(key) or []}}
+        if merged.keys() != existing.keys():
+            add(field, list(existing.values()), list(merged.values()), list(merged))
+    old_urls = dst.get("urls") or []
+    urls = list(dict.fromkeys(old_urls + (src.get("urls") or [])))
+    if urls != old_urls:
+        add("urls", old_urls, urls, urls)
+    token = hashlib.sha256(json.dumps([a,b,scenes], sort_keys=True).encode()).hexdigest()
+    return dict(a=a,b=b,token=token,changes=changes), proposed
+
+
+def action_preview_merge(args):
+    return _merge_plan(args)[0]
+
+
+def action_merge(args):
+    if PLUGIN_ID == "pdc_preview_016" or _guard_running():
+        raise PdcError("Merge disabled during a scan or in the test sample")
+    plan, proposed = _merge_plan(args)
+    if args.get("token") != plan["token"]:
+        raise PdcError("Metadata changed. Open a new preview.")
+    fields = args.get("fields")
+    if not isinstance(fields, list) or not fields or any(
+            not isinstance(k,str) or k not in proposed for k in fields):
+        raise PdcError("Select fields from the preview")
+    update = {k: proposed[k] for k in fields}
+    update["id"] = str(plan["b"])
+    result = _gql_data(_SERVER_CONNECTION,
+        "mutation($i:SceneUpdateInput!){sceneUpdate(input:$i){id}}", {"i":update})
+    if str((result.get("sceneUpdate") or {}).get("id")) != update["id"]:
+        raise PdcError("Stash did not confirm the update. Check the destination.")
+    db = _connect()
+    try:
+        with db:
+            if "title" in update:
+                db.execute("UPDATE scenes SET title=? WHERE scene_id=?", (update["title"], plan["b"]))
+            _decision(db, "merge", plan["a"], plan["b"], fields)
+    finally:
+        db.close()
+    return {"updated":fields}
 
 
 def action_clusters(args):
@@ -1762,6 +1893,8 @@ def action_delete_scenes(args):
         try:
             q = ",".join("?" * len(deleted))
             with conn:
+                for sid in deleted:
+                    _decision(conn, "delete_file" if delete_file else "remove_scene", sid)
                 conn.execute(f"DELETE FROM scenes WHERE scene_id IN ({q})", deleted)
                 conn.execute(f"DELETE FROM segments WHERE scene_id IN ({q})", deleted)
                 conn.execute(f"DELETE FROM hash_bands WHERE scene_id IN ({q})", deleted)
@@ -2300,6 +2433,10 @@ ACTIONS = {
     "reconfirm": action_reconfirm,
     "scan_status": action_scan_status,
     "results": action_results,
+    "review": action_review,
+    "history": action_history,
+    "preview_merge": action_preview_merge,
+    "merge": action_merge,
     "clusters": action_clusters,
     "delete_scenes": action_delete_scenes,
     "transfer_metadata": action_transfer_metadata,
@@ -2345,7 +2482,7 @@ def main():
     if PLUGIN_ID == "pdc_preview_016":
         internal = (action == "__worker" and "args" not in payload and
                     args.get("kind") in ("reconfirm", "resume"))
-        if not internal and action not in {"check", "clusters", "results", "get_config",
+        if not internal and action not in {"review", "history", "preview_merge", "check", "clusters", "results", "get_config",
                                            "scan_status", "image_clusters", "pause_video", "reconfirm"}:
             _write(None, "Disabled in test sample")
             return
