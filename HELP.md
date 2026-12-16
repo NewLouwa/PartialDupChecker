@@ -63,6 +63,8 @@ match they contain.
 - Modes (advanced): **fast** reuses Stash's sprite thumbnails (quick, coarse),
   **deep** decodes each video with ffmpeg (accurate, slow), **hybrid** (default) does a
   fast pass then confirms the strongest matches with ffmpeg within a time budget.
+  Set Hybrid deep time budget to 0 to remove the overall timeout. The default
+  is 900 seconds. Normal scans still honor scene, pair and per-file limits.
 
 ## Tuning (false positives / missed matches)
 
@@ -105,3 +107,24 @@ it couldn't index.
 - **Check reports a missing dependency**: install `requests` / `Pillow` / `numpy` for
   the Python that runs the plugin (or use the bundled `_vendor/`).
 - **Unrelated videos matched**: tighten the thresholds above and re-scan.
+
+## Confirm again without re-indexing (CLI)
+
+Back up the plugin index first. Stop other scans and avoid library edits.
+Run from the plugin directory in the same environment as Stash. Set PDC_DB
+to the existing plugin index, not the Stash database. Prepare active.json
+as a JSON array of current, successfully indexed scene IDs, e.g. [12, 35, 82].
+Use a new private checkpoint path for each job.
+
+    python reconfirm.py active.json checkpoint.sqlite
+
+This hybrid-mode command uses the existing fingerprints to shortlist candidates.
+It confirms unapplied matches and cross-mode candidates without the overall
+time, deep-scene or deep-pair caps. The shortlist limits and FFmpeg timeout
+per file still apply. Use PDC_FFMPEG if FFmpeg is outside PATH. The CLI uses
+the plugin index settings and defaults, without querying native Stash settings.
+
+Repeat the same command after interruption. The checkpoint stores fingerprints
+and pair results on disk. Changed index snapshots or settings require a fresh
+checkpoint. Failed decodes keep earlier matches. Results publish together at
+the end. No video is edited or deleted.

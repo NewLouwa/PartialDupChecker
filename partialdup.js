@@ -271,7 +271,7 @@
     { g: "Performance limits", k: "max_candidate_pairs", label: "Max candidate pairs", type: "int", min: 100, max: 10000000 },
     { g: "Performance limits", k: "max_deep_scenes", label: "Hybrid: max deep scenes", type: "int", min: 1, max: 100000 },
     { g: "Performance limits", k: "max_deep_pairs", label: "Hybrid: max deep pairs", type: "int", min: 1, max: 1000000 },
-    { g: "Performance limits", k: "max_deep_seconds", label: "Hybrid: deep time budget (s)", type: "int", min: 10, max: 86400 },
+    { g: "Performance limits", k: "max_deep_seconds", label: "Hybrid: deep time budget (s, 0 = unlimited)", type: "int", min: 0, max: 86400 },
   ];
 
   // Navbar display preference. Resolution order: per-browser localStorage
@@ -1060,5 +1060,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.14.0)`);
+  console.log(`${LOG} plugin loaded (v0.15.0)`);
 })();

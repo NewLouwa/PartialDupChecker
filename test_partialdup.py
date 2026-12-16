@@ -468,6 +468,45 @@ class MatchScaleTests(unittest.TestCase):
         cfg["max_bucket"] = 4
         self.assertEqual(partialdup._candidate_pairs(data, cfg), [])
 
+    def test_zero_budget_and_positive_limit(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        self._insert(conn, 1, self.vocab[:20])
+        self._insert(conn, 2, self.vocab[5:15])
+        for limit, expected in [(1, 0), (0, 1)]:
+            cfg = partialdup.action_set_config({"config": {"max_deep_seconds": limit}})
+            with patch.object(partialdup.time, "monotonic", side_effect=[0, 1000]), \
+                 patch.object(partialdup, "_deep_segments", return_value=None):
+                partialdup._match_and_classify(conn, cfg, ffmpeg="x")
+            self.assertEqual(partialdup.action_scan_status({})["confirmed"], expected)
+        with self.assertRaises(partialdup.PdcError):
+            partialdup.action_set_config({"config": {"max_deep_seconds": -1}})
+
+    def test_reconfirm_resume_without_indexing(self):
+        import reconfirm
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        frames = self.vocab[:20]
+        for i in (1, 2, 3):
+            self._insert(conn, i, frames, "deep" if i == 3 else "fast")
+        partialdup._match_and_classify(conn, partialdup.DEFAULT_CONFIG)
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.object(partialdup, "_ffmpeg_paths", return_value=("ffmpeg", None)), \
+             patch.object(partialdup, "_index_scene", side_effect=AssertionError):
+            cp = os.path.join(tmp, "resume.sqlite")
+            with patch.object(partialdup, "_deep_segments", side_effect=[
+                    _segs(frames), _segs(frames), InterruptedError]):
+                with self.assertRaises(InterruptedError):
+                    reconfirm.reconfirm(conn, {1, 2, 3}, cp)
+            self.assertEqual(conn.execute("SELECT count(*) FROM groups").fetchone()[0], 1)
+            with patch.object(partialdup, "_deep_segments", return_value=_segs(frames)) as deep, \
+                 patch.object(partialdup, "_candidate_pairs", side_effect=AssertionError):
+                result = reconfirm.reconfirm(conn, {1, 2, 3}, cp)
+                self.assertEqual(deep.call_count, 1)
+                self.assertEqual(result, {"processed": 3, "failed": 0, "groups": 3})
+            with self.assertRaises(ValueError):
+                reconfirm.reconfirm(conn, {1, 2}, cp)
+
     def test_deep_confirm_only_hits(self):
         v = self.vocab
         conn = partialdup._connect()

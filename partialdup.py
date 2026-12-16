@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -1009,7 +1009,7 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None, active=N
         deep_cache = {}
         max_deep = cfg["max_deep_scenes"]
         budget_s = cfg["max_deep_seconds"]
-        t0 = time.time()
+        t0 = time.monotonic()
         # Strongest hits first so the (bounded) ffmpeg budget refines the most
         # confident matches; cross-space candidates after, capped.
         ordered = [(lo, hi) for lo, hi, _ in
@@ -1020,7 +1020,7 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None, active=N
         confirmed = 0
         stopped = None
         for lo, hi in todo:
-            if time.time() - t0 > budget_s:   # wall-clock cap → guarantees finishing
+            if budget_s > 0 and time.monotonic() - t0 > budget_s:
                 stopped = "time-budget"
                 break
             # ffmpeg scene budget: skip pairs needing a not-yet-decoded scene
@@ -1451,6 +1451,9 @@ def action_set_config(args):
     unknown = set(updates) - set(DEFAULT_CONFIG)
     if unknown:
         raise PdcError(f"unknown config keys: {sorted(unknown)}")
+    budget = updates.get("max_deep_seconds", 0)
+    if type(budget) is not int or budget < 0:
+        raise PdcError("max_deep_seconds must be a non-negative integer")
     bc = updates.get("band_count")
     if bc is not None and (not isinstance(bc, int) or bc < 2 or bc > 32 or 64 % bc != 0):
         raise PdcError("band_count must be an integer that divides 64 and is >= 2 "

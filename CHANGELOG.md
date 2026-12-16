@@ -3,6 +3,12 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0] - 2026-12-16
+
+- Set the hybrid time budget to zero for unlimited confirmation time. Keep
+  the 900-second default and individual FFmpeg timeouts.
+- Add reconfirm.py for checkpointed, confirmation-only runs on existing indexes.
+
 ## [0.14.0] - 2026-12-16
 
 - Bound candidate memory by scoring one scene at a time and retaining top partners.
