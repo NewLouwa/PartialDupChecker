@@ -22,8 +22,10 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await page.evaluate(()=>{
  const e=React.createElement;
  const group={parent:{scene_id:1,meta:{title:"Long",duration:20}},members:[{scene_id:2,meta:{title:"Short",duration:10},level:"CUT",confidence:.95,coverage_b:.98}],edges:[{a:1,b:2,level:"CUT",confidence:.95,runs:[{a_start:2,b_start:0,a_end:6,b_end:4}]}]};
+ group.members.push({scene_id:3,meta:{title:"Third",duration:12},level:"PART",confidence:.91});
+ group.edges.push({a:3,b:1,level:"PART",confidence:.91,runs:[{a_start:1,b_start:3,a_end:4,b_end:6}]});
  let status={},ignored=false;
- const client={query:async()=>({data:{findScenes:{scenes:[1,2].map(id=>({id,files:[{id,width:id===1?1920:1280,height:id===1?1080:720,size:1073741824}]}))}}}),
+ const client={query:async()=>({data:{findScenes:{scenes:[1,2,3].map(id=>({id,files:[{id,width:id===1?1920:1280,height:id===1?1080:720,size:1073741824}]}))}}}),
  mutate:async({variables:{args}})=>{
  if(args.action==="review" && args.kind!=="keep") ignored=args.kind==="ignore";
  if(args.action==="history")return {data:{runPluginOperation:{events:[],ignored:ignored?[[1,2]]:[]}}};
@@ -39,7 +41,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await page.addScriptTag({path:"partialdup.js"});
  const click=name=>page.getByRole("button",{name,exact:true}).click();
  await page.locator(".pdc-tile").first().waitFor();
- assert.equal(await page.locator(".pdc-tile").count(),2);
+ assert.equal(await page.locator(".pdc-tile").count(),3);
  assert.equal(await page.locator(".is-keep").count(),1);
  await page.getByLabel("Min match %").fill("99");
  await page.getByText("No groups match these filters.").waitFor();
@@ -55,7 +57,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await click("Reset filters");
  await page.getByLabel("Savings").selectOption("desc");
  await page.getByText("Most pixels").waitFor();
- await page.getByRole("button",{name:"Merge",disabled:false,exact:true}).click();
+ await page.getByRole("button",{name:"Merge",disabled:false,exact:true}).first().click();
  await page.getByLabel("Title",{exact:true}).check();
  await click("Apply selected (1)");
  await page.locator("dialog").waitFor({state:"detached"});
@@ -63,20 +65,36 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await click("History"); await page.getByText("Ignored pairs · 0").waitFor(); await click("Close");
  await page.locator(".pdc-pairlist summary").click();
  page.once("dialog", dialog=>dialog.accept());
- await click("Ignore pair");
+ await page.getByRole("button",{name:"Ignore pair"}).first().click();
  await page.locator(".pdc-tile").first().waitFor({state:"detached"});
  await click("History"); await click("Restore"); await page.getByText("Ignored pairs · 0").waitFor(); await click("Close");
  await page.locator(".pdc-tile").first().waitFor();
- await click("Keep");
+ await click("Compact");await page.locator(".pdc-layout-compact").waitFor();
+ await click("List");await page.locator(".pdc-layout-list").waitFor();
+ await click("Grid");
+ await page.getByText(/Suggested #1/).waitFor();
+ await page.locator(".pdc-video-group").focus();
+ await page.keyboard.press("2");
  assert.match(await page.locator(".is-keep").innerText(),/Short/);
- await page.locator(".pdc-tile:not(.is-keep) input").check();
+ await page.locator(".pdc-tile:not(.is-keep) input").first().check();
  assert.match(await page.locator(".pdc-delbar").innerText(),/1.00 GiB/);
- await click("Compare"); await click("Play both");
+ await page.locator(".pdc-video-group").focus();
+ await page.keyboard.press("c");
+ await page.getByLabel("Scene 1 passage 1").click();
+ await click("Play both");
  await page.waitForFunction(()=>document.querySelectorAll("video")[1].currentTime>.4);
  await click("Pause both");
  const times=await page.locator("video").evaluateAll(els=>els.map(x=>x.currentTime));
  console.log("times",times);
  assert(Math.abs(times[0]-times[1]-2)<.25);
+ await click("Compare three");
+ await click("Play all");
+ await page.waitForFunction(()=>document.querySelectorAll("video")[2].currentTime>1.3);
+ await click("Pause all");
+ const ts=await page.locator("video").evaluateAll(els=>els.map(x=>x.currentTime));
+ console.log("triple",ts);
+ assert.equal(ts.length,3);
+ assert(Math.abs(ts[0]-ts[1]-2)<.25 && Math.abs(ts[0]-ts[2]-2)<.25);
  await click("Close"); await click("Confirm only"); await click("Pause");
  await page.getByText(/Paused · Deep confirmation 20\/40/).waitFor();
  assert.equal(await page.locator("details.pdc-issues[open]").count(),0);

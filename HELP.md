@@ -185,3 +185,26 @@ only the proposed values you want. Lists add missing entries, existing scalar
 values are replaced only if selected. A changed preview must be reopened.
 Applying a merge never renames or deletes files. The test sample supports
 preview, local decisions and restore. Stash metadata updates are disabled there.
+
+## P2 test build
+
+Use Grid, List or Compact. J and K focus the next and previous group.
+With a group focused, C opens comparison and 1 through 9 pick the
+corresponding card as keeper. No shortcut deletes a video.
+
+The comparison tracks show the full video durations. Click a colored
+passage to jump to it. Space toggles playback, left/right move five seconds,
+and Escape closes the dialog. Compare three is available when two matches
+overlap on the same reference. The offset is estimated from the starts.
+Ranges with substantially different lengths are excluded from three-way
+alignment. Always check the content before making a decision.
+
+The optional suggestion ranks duration first. Within 1% of the longest
+duration (at most five seconds), it uses resolution, then bitrate. It
+abstains when duration is unknown or the tie cannot be resolved. No file
+is selected or removed by the suggestion itself.
+
+In the sample, select an unprotected card and choose Preview removal.
+Simulation hides matches in this view until Undo simulation or page reload.
+Ignore a match instead persists a reversible pair decision in the sample.
+During a new deep decode, FFmpeg reports the current video position.

@@ -3,6 +3,12 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.18.0-test.1] - Test only
+
+- Show matched timelines, three-way playback and per-file FFmpeg progress.
+- Add layout controls, keyboard navigation and optional keeper suggestions.
+- Simulate removal locally in the sample and distinguish it from ignoring a pair.
+
 ## [0.17.0] - 2026-12-16
 
 - Add match and file filters, estimated savings sorting and relative quality labels.

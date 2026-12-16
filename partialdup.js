@@ -53,7 +53,7 @@
         "In an auto mode, the green Keep button on any row overrides the rule for " +
           "that group; Select all duplicates ticks every non-kept file of every group.",
         "Merge previews metadata from a video before you choose fields to apply to the kept copy. Files retain their names.",
-        "Review pairs hides a false positive across rescans. History restores ignored pairs.",
+        "Ignore a match hides a direct match across rescans. History restores ignored pairs.",
         "Tick the ones to remove, click Delete, and confirm.",
         "Groups load 25 at a time (Load more / Show all at the bottom) - a big " +
           "library can return thousands of groups, and rendering them all at once " +
@@ -461,57 +461,190 @@
     return e("div",{className:"pdc-quality"},badge("pixels","Most pixels"),badge("br","Highest bitrate"),badge("duration","Longest"));
   }
 
-  function Compare({ edges, close }) {
-    const left = React.useRef(null), right = React.useRef(null), dialog = React.useRef(null);
-    const [pair, setPair] = React.useState(0), [part, setPart] = React.useState(0);
-    const [playing, setPlaying] = React.useState(false), [error, setError] = React.useState("");
-    const [pos, setPos] = React.useState(0), [ready, setReady] = React.useState(0);
-    const edge = edges[pair], r = edge.runs[part];
-    const span = Math.max(0, Math.min(r.a_end-r.a_start, r.b_end-r.b_start));
-    const pause = () => { left.current.pause(); right.current.pause(); setPlaying(false); };
-    const seek = t => {
-      left.current.currentTime = r.a_start + t;
-      right.current.currentTime = r.b_start + t;
+  // Pair offsets stay in real seconds. Three-way playback needs a time
+  // intersection on a shared reference, never just membership in one group.
+  function playbackOptions(edges) {
+    const options=[], byRef=new Map();
+    for(const edge of edges) {
+      const runs=edge.runs.map(r=>{
+        const a=r.a_end-r.a_start,b=r.b_end-r.b_start;
+        return {start:[r.a_start,r.b_start],span:Math.min(a,b),uneven:Math.abs(a-b)>Math.max(.5,.05*Math.min(a,b))};
+      }).filter(r=>r.span>0);
+      if(!runs.length) continue;
+      const ids=[edge.a,edge.b];
+      options.push({ids,runs,label:edge.level});
+      for(let i=0;i<2;i++) {
+        const list=byRef.get(ids[i])||[];
+        list.push({id:ids[1-i],runs:runs.filter(r=>!r.uneven).map(r=>({ref:r.start[i],offset:r.start[1-i]-r.start[i],span:r.span}))});
+        byRef.set(ids[i],list);
+      }
+    }
+    const triples=new Map();
+    for(const [ref,list] of byRef) {
+      for(let i=0;i<list.length;i++) for(let j=i+1;j<list.length;j++) {
+        const a=list[i],b=list[j],ids=[ref,a.id,b.id],key=[...ids].sort().join("/");
+        const runs=[];
+        for(const x of a.runs) for(const y of b.runs) {
+          const t=Math.max(x.ref,y.ref), span=Math.min(x.ref+x.span,y.ref+y.span)-t;
+          if(span>=.25) runs.push({start:[t,t+x.offset,t+y.offset],span});
+        }
+        if(!runs.length) continue;
+        runs.sort((x,y)=>y.span-x.span);
+        if(!triples.has(key)||runs[0].span>triples.get(key).runs[0].span)
+          triples.set(key,{ids,runs,label:"3 videos · estimated"});
+      }
+    }
+    return options.concat([...triples.values()]);
+  }
+
+  function Compare({ edges, items, close }) {
+    const options=React.useMemo(()=>playbackOptions(edges),[edges]);
+    const dialog=React.useRef(null), videos=React.useRef([]), epoch=React.useRef(0);
+    const [pair,setPair]=React.useState(0),[part,setPart]=React.useState(0);
+    const [playing,setPlaying]=React.useState(false),[error,setError]=React.useState("");
+    const [pos,setPos]=React.useState(0),[ready,setReady]=React.useState(0);
+    const {ids,runs}=options[pair], run=runs[part], span=run.span;
+    const loaded=ready===(1<<ids.length)-1, triple=options.findIndex(o=>o.ids.length===3);
+    const pause=()=>{
+      epoch.current++;
+      videos.current.forEach(v=>v?.pause());
+      setPlaying(false);
+    };
+    const seek=t=>{
+      t=Math.max(0,Math.min(span,t));
+      ids.forEach((id,i)=>{const v=videos.current[i];if(v?.readyState)v.currentTime=run.start[i]+t;});
       setPos(t);
     };
-    React.useEffect(() => { dialog.current.showModal(); }, []);
-    React.useEffect(() => { if (ready === 3) seek(0); }, [ready, pair, part]);
-    const play = async () => {
-      if (pos >= span) seek(0);
+    const changePair=n=>{
+      if(n===pair)return;
+      pause();setReady(0);setError("");setPos(0);setPart(0);setPair(n);
+    };
+    const passage=n=>{pause();setPart(n);setPos(0);if(n===part)seek(0);};
+    React.useEffect(()=>{dialog.current.showModal();return ()=>{epoch.current++;};},[]);
+    React.useEffect(()=>{if(loaded)seek(0);},[loaded,pair,part]);
+    const play=async()=>{
+      if(!loaded||error)return;
+      const token=++epoch.current;
+      if(pos>=span)seek(0);
       try {
-        await Promise.all([left.current.play(), right.current.play()]);
-        setPlaying(true);
-      } catch (_) {
-        if (left.current) { pause(); setError("Playback failed. Open the sources in Stash."); }
+        await Promise.all(ids.map((id,i)=>videos.current[i].play()));
+        if(token===epoch.current)setPlaying(true);
+      } catch(_) {
+        if(token===epoch.current){pause();setError("Playback failed. Open the sources in Stash.");}
       }
     };
-    const tick = () => {
-      const a = left.current, b = right.current;
-      if (!playing || !a || !b) return;
-      const t = Math.max(0, a.currentTime - r.a_start);
-      if (t >= span) { pause(); seek(span); return; }
-      if (Math.abs(b.currentTime - r.b_start - t) > 0.18) b.currentTime = r.b_start + t;
+    const tick=()=>{
+      if(!playing||!videos.current[0])return;
+      const t=Math.max(0,videos.current[0].currentTime-run.start[0]);
+      if(t>=span){pause();seek(span);return;}
+      ids.forEach((id,i)=>{
+        const v=videos.current[i];
+        if(i&&v&&!v.seeking&&Math.abs(v.currentTime-run.start[i]-t)>.18)v.currentTime=run.start[i]+t;
+      });
       setPos(t);
     };
-    return e("dialog", { className:"pdc-compare", ref:dialog, onCancel:close, "aria-label":"Compare videos" },
-      e("div", {className:"pdc-vhead"},
-        e("select", {"aria-label":"Pair", value:pair, onChange:ev=>{
-          pause(); setReady(0); setError(""); setPos(0); setPart(0); setPair(Number(ev.target.value));
-        }}, edges.map((v,i)=>e("option",{key:i,value:i}, "#" + v.a + " ↔ #" + v.b + " · " + v.level))),
-        e("select", {"aria-label":"Passage", value:part, onChange:ev=>{pause(); setPart(Number(ev.target.value));}},
-          edge.runs.map((x,i)=>e("option",{key:i,value:i},"Passage " + (i+1) + " · " + fmtTime(x.a_start) + " / " + fmtTime(x.b_start)))),
-        e(Button,{onClick:close},"Close")),
-      e("div",{className:"pdc-players"},[edge.a, edge.b].map((id,i)=>e("div",{key:pair+"-"+id},
-        e("video",{ref:i?right:left, src:"/scene/"+id+"/stream", muted:!!i, playsInline:true,
-          preload:"metadata", onLoadedMetadata:()=>setReady(v=>v|(1<<i)), onTimeUpdate:i?undefined:tick,
-          onEnded:pause, onError:()=>{if(left.current && right.current) pause(); setError("Stream unavailable. Open the sources in Stash.");}}),
-        e("a",{href:"/scenes/"+id,target:"_blank",rel:"noreferrer"},"#"+id+" · "+fmtTime((i?r.b_start:r.a_start)+pos))))),
-      error ? e("p",{role:"alert"},error) : null,
+    React.useEffect(()=>{
+      if(!playing)return;
+      const timer=setInterval(tick,100);
+      return ()=>clearInterval(timer);
+    },[playing,pair,part]);
+    const keys=ev=>{
+      if(ev.altKey||ev.ctrlKey||ev.metaKey||ev.target.closest("input,select,textarea"))return;
+      if(ev.key===" "){ev.preventDefault();playing?pause():play();}
+      if(["ArrowLeft","ArrowRight"].includes(ev.key)){ev.preventDefault();seek(pos+(ev.key==="ArrowLeft"?-5:5));}
+    };
+    return e("dialog",{className:"pdc-compare",ref:dialog,onCancel:close,onKeyDown:keys,"aria-label":"Compare videos"},
       e("div",{className:"pdc-vhead"},
-        e(Button,{disabled:ready!==3 || !span || !!error,onClick:playing?pause:play},playing?"Pause both":"Play both"),
-        e("input",{type:"range","aria-label":"Shared position",min:0,max:span,step:0.05,value:pos,
-          disabled:ready!==3,style:{flex:1},onChange:ev=>seek(Number(ev.target.value))}),
-        fmtTime(pos)+" / "+fmtTime(span)));
+        e("select",{"aria-label":"Pair",value:pair,onChange:ev=>changePair(+ev.target.value)},
+          options.map((o,i)=>e("option",{key:i,value:i},o.ids.map(id=>"#"+id).join(" ↔ ")+" · "+o.label))),
+        e("select",{"aria-label":"Passage",value:part,onChange:ev=>passage(+ev.target.value)},
+          runs.map((x,i)=>e("option",{key:i,value:i},"Passage "+(i+1)+" · "+x.start.map(fmtTime).join(" / ")))),
+        triple>=0&&e(Button,{size:"sm",onClick:()=>changePair(ids.length===3?0:triple)},ids.length===3?"Back to pair":"Compare three"),
+        e(Button,{onClick:close},"Close")),
+      ids.length===3 && e("p",null,"Estimated alignment using overlapping matches on #"+ids[0]+". Check visually."),
+      run.uneven && e("p",null,"Different matched lengths. Playback limited to the shorter range."),
+      e("div",{className:"pdc-players"+(ids.length===3?" pdc-three":"")},ids.map((id,i)=>e("div",{key:pair+"-"+id},
+        e("video",{ref:v=>{videos.current[i]=v;},src:"/scene/"+id+"/stream",muted:!!i,playsInline:true,preload:"metadata",
+          onLoadedMetadata:()=>setReady(v=>v|(1<<i)),onEnded:pause,
+          onError:()=>{pause();setError("Stream unavailable. Open the sources in Stash.");}}),
+        e("a",{href:"/scenes/"+id,target:"_blank",rel:"noreferrer"},"#"+id+" · "+fmtTime(run.start[i]+pos))))),
+      e("div",{className:"pdc-tracks"},ids.map((id,i)=>{
+        const duration=items.find(m=>m.scene_id===id)?.meta?.duration||Math.max(...runs.map(x=>x.start[i]+x.span),1);
+        const pct=t=>Math.min(100,100*t/duration)+"%";
+        return e("div",{className:"pdc-track",key:id},e("span",null,"#"+id),
+          e("div",{className:"pdc-rail"},runs.map((x,n)=>e("button",{key:n,type:"button",
+            title:"Passage "+(n+1)+" · "+fmtTime(x.start[i])+" – "+fmtTime(x.start[i]+x.span),
+            "aria-label":"Scene "+id+" passage "+(n+1),"aria-pressed":n===part,
+            style:{left:pct(x.start[i]),width:pct(x.span)},onClick:()=>passage(n)})),
+            e("i",{style:{left:pct(run.start[i]+pos)}})),e("span",null,fmtTime(duration)));
+      })),
+      error&&e("p",{role:"alert"},error),
+      e("div",{className:"pdc-vhead"},
+        e(Button,{disabled:!loaded||!!error,onClick:playing?pause:play},(playing?"Pause ":"Play ")+(ids.length===3?"all":"both")),
+        e("input",{type:"range","aria-label":"Shared position",min:0,max:span,step:.05,value:pos,disabled:!loaded,style:{flex:1},onChange:ev=>seek(+ev.target.value)}),
+        fmtTime(pos)+" / "+fmtTime(span)),
+      e("small",null,"Choose a colored passage · Space play/pause · ← → 5 s · Esc close"));
+  }
+
+  function suggestion(items,quality) {
+    if(items.some(m=>!(m.meta?.duration>0)))return null;
+    const max=Math.max(...items.map(m=>m.meta.duration));
+    const pool=items.filter(m=>max-m.meta.duration<=Math.min(5,max*.01));
+    const pixels=m=>{const q=quality[m.scene_id];return q?q.w*q.h:0;};
+    const bitrate=m=>quality[m.scene_id]?.br||0;
+    if(pool.length>1&&pool.some(m=>!pixels(m)))return null;
+    pool.sort((a,b)=>pixels(b)-pixels(a)||bitrate(b)-bitrate(a)||b.meta.duration-a.meta.duration);
+    const [top,next]=pool;
+    let reason="Longest by more than the tolerance";
+    if(next){
+      if(pixels(top)>pixels(next))reason="Similar length · most pixels";
+      else if(bitrate(next)&&bitrate(top)>bitrate(next))reason="Similar length and resolution · highest bitrate";
+      else return null;
+    }
+    return {id:top.scene_id,reason};
+  }
+
+  function SampleRemoval({ids,groups,quality,close,simulate}) {
+    const byId=new Map(groups.flatMap(membersOf).map(m=>[m.scene_id,m]));
+    return e(ReviewDialog,{title:"Simulate removal",close},
+      e("p",null,"Test only. No scene, file or metadata will be changed. The simulated removal lasts until you undo it or reload."),
+      ids.map(id=>e("div",{key:id,className:"pdc-event"},e("span",null,"#"+id+" · ",sLink(id,byId.get(id)?.meta)),estimate([id],quality))),
+      e("p",null,"Estimated size · "+estimate(ids,quality)),
+      e(Button,{onClick:simulate},"Simulate "+ids.length+" removal"+(ids.length>1?"s":"")));
+  }
+
+  function DecodeProgress({data}) {
+    const pct=data.duration>0?Math.min(100,100*data.seconds/data.duration):null;
+    return e("div",{className:"pdc-decode"},e("strong",null,"FFmpeg · #"+data.scene_id),
+      e("progress",{max:100,value:pct??undefined}),fmtTime(data.seconds),
+      pct!=null&&" / "+fmtTime(data.duration)+" · "+pct.toFixed(1)+"%");
+  }
+
+  function useReviewKeys(video) {
+    React.useEffect(()=>{
+      if(!video)return;
+      const key=ev=>{
+        if(ev.ctrlKey||ev.altKey||ev.metaKey||ev.repeat||document.querySelector("dialog[open],.modal.show")||
+           ev.target.closest("input,textarea,select,[contenteditable=true]"))return;
+        const cards=[...document.querySelectorAll(".pdc-page .pdc-video-group")];
+        if(!cards.length)return;
+        const here=ev.target.closest(".pdc-video-group");
+        const idx=here?cards.indexOf(here):cards.findIndex(c=>c.getBoundingClientRect().bottom>100);
+        const k=ev.key.toLowerCase();
+        if(k==="j"||k==="k"){
+          ev.preventDefault();
+          const target=cards[Math.max(0,Math.min(cards.length-1,idx+(here?(k==="j"?1:-1):0)))];
+          target.focus({preventScroll:true});target.scrollIntoView({block:"center"});
+        }else if(here&&k==="c"){
+          ev.preventDefault();here.querySelector(".pdc-open-compare")?.click();
+        }else if(here&&/^[1-9]$/.test(k)){
+          const btn=here.querySelectorAll(".pdc-tile")[Number(k)-1]?.querySelector(".pdc-pick");
+          if(btn&&!btn.disabled){ev.preventDefault();btn.click();here.focus({preventScroll:true});}
+        }
+      };
+      document.addEventListener("keydown",key);
+      return ()=>document.removeEventListener("keydown",key);
+    },[video]);
   }
 
   const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, busy, manual, locked }) => {
@@ -519,20 +652,24 @@
     const parent = cluster.parent, items = [parent, ...cluster.members];
     const rows = items.filter(m=>m.scene_id!==keeperId);
     const all = rows.length > 0 && rows.every(m=>selected.has(m.scene_id));
-    const edges = (cluster.edges || []).filter(edge=>edge.runs && edge.runs.length);
-    return e("section",{className:"pdc-cluster"},
+    const edges = (cluster.edges || []).filter(edge=>edge.runs?.some(r=>r.a_end>r.a_start&&r.b_end>r.b_start));
+    const tip=suggestion(items,quality);
+    return e("section",{className:"pdc-cluster pdc-video-group",tabIndex:0},
       e("div",{className:"pdc-vhead"},
         e("strong",null,items.length+" files · "+edges.length+" matched pairs"),
         !manual && e("span",{title:"Logical sizes of non-kept files. Actual free space may differ."},
           "Potential savings " + estimate(rows.map(m=>m.scene_id),quality)),
-        e(Button,{size:"sm",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
+        e(Button,{size:"sm",className:"pdc-open-compare",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
         e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:"Select all",onChange:()=>onAll(cluster,!all,keeperId)})),
+      tip && e("div",{className:"pdc-tip"},
+        e("span",null,"Suggested #"+tip.id+" · "+tip.reason),
+        !manual && tip.id!==keeperId && e(Button,{size:"sm",disabled:locked||busy,onClick:()=>onSetKeeper(parent.scene_id,tip.id)},"Keep suggestion")),
       e("details",{className:"pdc-pairlist"},
-        e("summary",null,"Review pairs · Ignore false positives"),
+        e("summary",null,"Ignore a match · Choose a pair"),
         (cluster.edges||[]).map(edge=>e("div",{key:edge.a+"-"+edge.b,className:"pdc-event"},
           e("span",null,"#"+edge.a+" ↔ #"+edge.b+" · "+edge.level,edge.confidence!=null?" · "+Math.round(edge.confidence*100)+"%":""),
           e(Button,{variant:"outline-warning",size:"sm",disabled:locked||busy,onClick:()=>onIgnore(edge.a,edge.b)},"Ignore pair")))),
-      compare && e(Compare,{edges:compare,close:()=>setCompare(null)}),
+      compare && e(Compare,{edges:compare,items,close:()=>setCompare(null)}),
       e("div",{className:"pdc-grid"},items.map(m=>{
         const id=m.scene_id, keep=id===keeperId, q=quality[id], meta=m.meta||{};
         const match=m.level ? LEVELS[m.level].label + " · " + Math.round(100*m.confidence)+"%" : "Longest";
@@ -544,7 +681,7 @@
           e("div",null,estimate([id],quality),dates[id]?" · "+fmtDate(dates[id]):""),
           e("div",null,keep?match:m.coverage_b!=null?Math.round(m.coverage_b*100)+"% matched":"Reference"),
           e("div",{className:"pdc-vhead"},
-            !manual && e(Button,{size:"sm",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?"Kept":"Keep"),
+            !manual && e(Button,{size:"sm",className:"pdc-pick",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?"Kept":"Keep"),
             !manual && e(Button,{size:"sm",variant:"outline-info",title:"Preview selected fields without renaming",disabled:keep||busy,onClick:()=>onTransfer(id,keeperId)},"Merge"),
             e(Form.Check,{type:"checkbox",label:"Select",disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
       })));
@@ -600,6 +737,10 @@
     const [dryRun, setDryRun] = React.useState(true);
     const [skipGal, setSkipGal] = React.useState(true);
     const [excludeIds, setExcludeIds] = React.useState("");
+    const [layout,setLayout]=React.useState("grid");
+    const [simulate,setSimulate]=React.useState(null);
+    const [hidden,setHidden]=React.useState(new Set());
+    useReviewKeys(media==="video");
     const [filters,setFilters]=React.useState(defaultFilters);
     const [history,setHistory]=React.useState(null);
     const [merge,setMerge]=React.useState(null);
@@ -1025,7 +1166,13 @@
 
     const running = status && status.running;
     const showPreview = live && running && media === "video";
-    const source = showPreview ? preview : vClusters;
+    const source = showPreview ? preview : !sampleMode||!hidden.size ? vClusters : vClusters.flatMap(c=>{
+      const edges=c.edges.filter(x=>!hidden.has(x.a)&&!hidden.has(x.b));
+      if(!edges.length)return [];
+      const active=new Set(edges.flatMap(x=>[x.a,x.b]));
+      const kept=membersOf(c).filter(m=>active.has(m.scene_id));
+      return [{...c,parent:kept[0],members:kept.slice(1),edges}];
+    });
     const clusters = media === "image" ? iClusters
       : filterGroups(source,tab,filters,quality,keeperOf);
     const vTotal = source.reduce((a, c) => a + c.edges.length, 0);
@@ -1065,8 +1212,8 @@
 
     return e("div", { className: "pdc-page" },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.17.0" : "Partial Duplicate Checker · 0.17.0"),
-        sampleMode ? e("p", {className:"pdc-sub"}, "Test sample · No deletion or metadata changes · ",
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.0-test.1" : "Partial Duplicate Checker · 0.18.0-test.1"),
+        sampleMode ? e("p", {className:"pdc-sub"}, "Test sample · Removal is simulated · Stash metadata is read-only · ",
           e("a",{href:"/partial-duplicates"},"Back to main index")) :
         e("p", { className: "pdc-sub" },
           "Cuts/parts/montages and near-duplicate images Stash's built-in checker can't see. ",
@@ -1092,6 +1239,10 @@
           onClick: () => setShowSettings((v) => !v) }, e(Icon, { icon: FA.faCog || FA.faGear }), " Settings"),
         !sampleMode && e(Button, { size: "sm", variant: showHelp ? "info" : "outline-info",
           onClick: () => setShowHelp((v) => !v) }, showHelp ? "Hide help" : "Help")),
+      running && scan.decode && e(DecodeProgress,{data:scan.decode}),
+      simulate && e(SampleRemoval,{ids:simulate,groups:vClusters,quality,close:()=>setSimulate(null),simulate:()=>{
+        setHidden(new Set([...hidden,...simulate]));setSimulate(null);setSelected(new Set());setVKeepers({});
+      }}),
       history && e(HistoryDialog,{data:history,close:()=>setHistory(null),busy,locked:running,next:openHistory,restore:(a,b)=>decide("restore",a,b)}),
       merge && e(MergeDialog,{plan:merge,close:()=>setMerge(null),apply:applyMerge,busy,error:mergeError,blocked:sampleMode||running}),
       showPreview && e('p',{role:'status'},'Provisional matches · comparison only. Final groups may change.'),
@@ -1158,6 +1309,12 @@
         e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setErr(null)},"Dismiss")) : null,
       media === "video"
         ? e(React.Fragment, null,
+            e("div",{className:"pdc-options"},
+              ["grid","list","compact"].map(mode=>e(Button,{key:mode,size:"sm","aria-pressed":layout===mode,
+                variant:layout===mode?"primary":"outline-secondary",onClick:()=>setLayout(mode)},mode[0].toUpperCase()+mode.slice(1))),
+              e("small",null,"J / K group · C compare · 1–9 keep"),
+              sampleMode && e("small",null,"Select a video to simulate removal. Ignore a match hides only the link."),
+              !!hidden.size && e(Button,{size:"sm",onClick:()=>{setHidden(new Set());setSelected(new Set());setVKeepers({});}},"Undo simulation ("+hidden.size+")")),
             e(ReviewFilters,{filters,update:updateFilters,total:source.length,count:clusters.length,manual:keepMode==="MANUAL",history:()=>openHistory()}),
             e("div", { className: "pdc-tabs" }, tabBtn("ALL", `All (${vTotal})`),
               tabBtn("DUPLICATE", "Duplicate"), tabBtn("PART", "Part"), tabBtn("CUT", "Cut/Montage")),
@@ -1223,7 +1380,12 @@
       !showPreview && selected.size > 0
         ? e("div", { className: "pdc-delbar" },
             e("span", null, `${selected.size} selected`, media==='video'?' · '+estimate([...selected].filter(id=>!vClusters.some(c=>keeperOf(c)===id)),quality):null),
-            e(Button, { variant: "danger", size: "sm", disabled: sampleMode || busy || (running && media==='video'), onClick: deleteSelected },
+            sampleMode ? e(Button,{variant:"warning",size:"sm",disabled:running||busy,onClick:()=>{
+              const protectedIds=new Set(clusters.map(keeperOf));
+              const ids=clusters.flatMap(membersOf).map(m=>m.scene_id).filter(id=>selected.has(id)&&!protectedIds.has(id));
+              if(ids.length)setSimulate(ids);
+            }},"Preview removal") :
+            e(Button, { variant: "danger", size: "sm", disabled: busy || (running && media==='video'), onClick: deleteSelected },
               busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s)`),
             e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, "Clear"))
         : null,
@@ -1231,7 +1393,7 @@
         ? e("div", { className: "pdc-empty" }, media==="video" && source.length ? "No groups match these filters." : running ? "Scanning..."
             : `No ${media} duplicates yet. Run a scan.`)
         : e(React.Fragment, null,
-            e("div", { className: "pdc-clusters" },
+            e("div", { className: "pdc-clusters pdc-layout-"+layout },
               media === "image"
                 ? visibleClusters.map((c) => e(ImageCard, { key: c.parent.image_id, cluster: c,
                     keeperId: keeperOfImg(c), selected, onToggle: toggle,
@@ -1278,5 +1440,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.17.0)`);
+  console.log(`${LOG} plugin loaded (v0.18.0-test.1)`);
 })();
