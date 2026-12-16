@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.0] - 2026-12-16
+
+- Add match and file filters, estimated savings sorting and relative quality labels.
+- Persist reversible ignored pairs and a paginated video decision log.
+- Preview selective metadata changes and reject stale edits before applying them.
+- Keep sample decisions isolated and sample metadata read-only.
+
 ## [0.16.1] - 2026-12-16
 
 - Distinguish Linux process suspension from in-app pause and show pair progress.

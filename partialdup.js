@@ -52,10 +52,8 @@
           "gets a checkbox.",
         "In an auto mode, the green Keep button on any row overrides the rule for " +
           "that group; Select all duplicates ticks every non-kept file of every group.",
-        "The blue Meta button on a row copies that file's metadata (title, date, " +
-          "studio, performers, tags, URLs, rating) onto the KEEP file and renames the " +
-          "KEEP file after it - handy when the duplicate is better tagged than the " +
-          "copy you keep.",
+        "Merge previews metadata from a video before you choose fields to apply to the kept copy. Files retain their names.",
+        "Review pairs hides a false positive across rescans. History restores ignored pairs.",
         "Tick the ones to remove, click Delete, and confirm.",
         "Groups load 25 at a time (Load more / Show all at the bottom) - a big " +
           "library can return thousands of groups, and rendering them all at once " +
@@ -348,7 +346,7 @@
   // be selected, and each row has a Keep override button. Manual mode: NO
   // protected keeper - every file (the longest included) is a selectable row.
   const bytes = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + " GiB" : (n / 1048576).toFixed(1) + " MiB";
-  function estimate(ids, quality) {
+  function fileTotals(ids, quality) {
     const files = new Map();
     let missing = 0;
     for (const id of new Set(ids)) {
@@ -360,7 +358,107 @@
       }
     }
     const total = [...files.values()].reduce((a, b) => a + b, 0);
-    return (files.size ? "≈ " + bytes(total) : "Size unknown") + (missing ? " · incomplete" : "");
+    return {total,missing,count:files.size};
+  }
+  function estimate(ids,quality) {
+    const {total,missing,count}=fileTotals(ids,quality);
+    return (count ? "≈ " + bytes(total) : "Size unknown") + (missing ? " · incomplete" : "");
+  }
+
+  const defaultFilters = {confidence:"",minutes:"",maxMinutes:"",size:"",maxSize:"",resolution:"",sort:"default"};
+  const membersOf = c => [c.parent,...c.members];
+  function filterGroups(source, tab, f, quality, keeperOf) {
+    const ok = item => {
+      const q=quality[item.scene_id], seconds=item.meta?.duration;
+      const size=fileTotals([item.scene_id],quality);
+      if (f.minutes && !(seconds >= 60*f.minutes)) return false;
+      if (f.maxMinutes && !(seconds > 0 && seconds <= 60*f.maxMinutes)) return false;
+      if ((f.size || f.maxSize) && size.missing) return false;
+      if (f.size && size.total < f.size*1073741824) return false;
+      if (f.maxSize && size.total > f.maxSize*1073741824) return false;
+      return !f.resolution || (q && Math.min(q.w,q.h)>=Number(f.resolution));
+    };
+    const filtered=source.filter(c=>{
+      const ids=new Set(membersOf(c).filter(ok).map(i=>i.scene_id));
+      return c.edges.some(edge=>(tab==="ALL"||edge.level===tab) &&
+        (!f.confidence || edge.confidence*100 >= f.confidence) && (ids.has(edge.a)||ids.has(edge.b)));
+    });
+    if (f.sort==="default") return filtered;
+    const scores=new Map(filtered.map(c=>{
+      const keep=keeperOf(c);
+      const {missing,total}=fileTotals(membersOf(c).map(i=>i.scene_id).filter(id=>id!==keep),quality);
+      return [c,missing || keep==null ? null:total];
+    }));
+    return filtered.sort((a,b)=>{
+      const x=scores.get(a),y=scores.get(b);
+      return x==null||y==null ? Number(x==null)-Number(y==null) : (x-y)*(f.sort==="desc"?-1:1);
+    });
+  }
+
+  function ReviewFilters({filters,update,total,count,manual,history}) {
+    const field=(key,label,max,step=1)=>e("label",{key},label,
+      e("input",{type:"number",min:0,max,step,value:filters[key],placeholder:"Any",
+        onChange:ev=>update({...filters,[key]:ev.target.value===""?"":String(Math.min(max,Math.max(0,Number(ev.target.value))))})}));
+    return e("section",{className:"pdc-filters"},
+      field("confidence","Min match %",100,1),field("minutes","Min minutes",999999,.1),field("maxMinutes","Max minutes",999999,.1),
+      field("size","Min GiB",999999,.01),field("maxSize","Max GiB",999999,.01),
+      e("label",null,"Min resolution",e("select",{value:filters.resolution,onChange:ev=>update({...filters,resolution:ev.target.value})},
+        e("option",{value:""},"Any"),[480,720,1080,1440,2160,4320].map(n=>e("option",{key:n,value:n},n+"p")))),
+      e("label",null,"Savings",e("select",{disabled:manual,value:manual?"default":filters.sort,onChange:ev=>update({...filters,sort:ev.target.value})},
+        e("option",{value:"default"},"Group order"),e("option",{value:"desc"},"Largest first"),e("option",{value:"asc"},"Smallest first"))),
+      e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>update(defaultFilters)},"Reset filters"),
+      e(Button,{size:"sm",variant:"outline-info",onClick:history},"History"),
+      e("small",null,count+" / "+total+" groups · Filters keep the entire group when one matching video meets the criteria."));
+  }
+
+  function ReviewDialog({title,close,children}) {
+    const ref=React.useRef(null);
+    React.useEffect(()=>{ref.current.showModal();},[]);
+    return e("dialog",{ref,className:"pdc-review",onCancel:close,"aria-label":title},
+      e("div",{className:"pdc-vhead"},e("strong",null,title),e(Button,{size:"sm",variant:"outline-light",onClick:close},"Close")),children);
+  }
+  const fieldLabels={title:"Title",date:"Date",details:"Details",rating100:"Rating / 100",studio_id:"Studio",tag_ids:"Tags",performer_ids:"Performers",urls:"URLs"};
+  const valueText=v=>Array.isArray(v)?v.join(", ")||"—":v??"—";
+  function MergeDialog({plan,close,apply,busy,error,blocked}) {
+    const [fields,setFields]=React.useState([]);
+    return e(ReviewDialog,{title:"Merge #"+plan.a+" → #"+plan.b,close},
+      e("p",null,"Check only the changes you want. Lists keep existing entries. Files are never renamed."),
+      !plan.changes.length && e("p",null,"No additional metadata available."),
+      plan.changes.length>0 && e("div",{className:"pdc-diff"},
+        e("strong",null,"Field"),e("strong",null,"Current"),e("strong",null,"Proposed"),
+        plan.changes.map(x=>e(React.Fragment,{key:x.field},
+          e("label",null,e("input",{type:"checkbox",checked:fields.includes(x.field),onChange:ev=>setFields(ev.target.checked?[...fields,x.field]:fields.filter(k=>k!==x.field))})," ",fieldLabels[x.field]),
+          e("span",null,valueText(x.before)),e("span",null,valueText(x.after))))),
+      blocked && e("p",null,"Preview only · Changes are disabled in the sample and during scans."),
+      error && e("p",{role:"alert"},error),
+      e(Button,{disabled:blocked||busy||!fields.length,onClick:()=>apply(fields)},"Apply selected ("+fields.length+")"));
+  }
+  function HistoryDialog({data,close,restore,next,busy,locked}) {
+    const labels={keep:"Keep picked",ignore:"Ignored",restore:"Restored",merge:"Merged",delete_file:"File deleted",remove_scene:"Scene removed"};
+    return e(ReviewDialog,{title:"Review history",close},
+      e("h5",null,"Ignored pairs · "+data.ignored.length),
+      data.ignored.map(([a,b])=>e("div",{className:"pdc-event",key:a+"-"+b},
+        e("span",null,"#"+a+" ↔ #"+b),e(Button,{size:"sm",disabled:busy||locked,onClick:()=>restore(a,b)},"Restore"))),
+      e("h5",null,"Decisions"),
+      !data.events.length && e("p",null,"No decisions recorded yet."),
+      data.events.map(ev=>e("div",{key:ev.id,className:"pdc-event"},
+        e("time",null,new Date(ev.at*1000).toLocaleString()),
+        e("span",null,labels[ev.kind]||ev.kind," #"+ev.a,ev.b!=null?" → #"+ev.b:"",ev.fields.length?" · "+ev.fields.map(k=>fieldLabels[k]||k).join(", "):""))),
+      data.more && e(Button,{onClick:()=>next(data.events[data.events.length-1].id),disabled:busy},"Older decisions"));
+  }
+
+  function QualityRow({items,quality,id}) {
+    const specs=items.map(i=>{
+      const q=quality[i.scene_id]||{};
+      return {id:i.scene_id,pixels:q.w*q.h||0,br:q.br||0,duration:i.meta?.duration||0};
+    });
+    const mine=specs.find(v=>v.id===id);
+    const badge=(key,title)=>{
+      const values=specs.map(s=>s[key]);
+      if (values.some(v=>!v) || Math.max(...values)===Math.min(...values)) return null;
+      return mine[key]===Math.max(...values)?e("span",null,title):null;
+    };
+    return e("div",{className:"pdc-quality"},badge("pixels","Most pixels"),badge("br","Highest bitrate"),badge("duration","Longest"));
   }
 
   function Compare({ edges, close }) {
@@ -416,7 +514,7 @@
         fmtTime(pos)+" / "+fmtTime(span)));
   }
 
-  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, busy, manual, locked }) => {
+  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, busy, manual, locked }) => {
     const [compare, setCompare] = React.useState(null);
     const parent = cluster.parent, items = [parent, ...cluster.members];
     const rows = items.filter(m=>m.scene_id!==keeperId);
@@ -429,19 +527,25 @@
           "Potential savings " + estimate(rows.map(m=>m.scene_id),quality)),
         e(Button,{size:"sm",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
         e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:"Select all",onChange:()=>onAll(cluster,!all,keeperId)})),
+      e("details",{className:"pdc-pairlist"},
+        e("summary",null,"Review pairs · Ignore false positives"),
+        (cluster.edges||[]).map(edge=>e("div",{key:edge.a+"-"+edge.b,className:"pdc-event"},
+          e("span",null,"#"+edge.a+" ↔ #"+edge.b+" · "+edge.level,edge.confidence!=null?" · "+Math.round(edge.confidence*100)+"%":""),
+          e(Button,{variant:"outline-warning",size:"sm",disabled:locked||busy,onClick:()=>onIgnore(edge.a,edge.b)},"Ignore pair")))),
       compare && e(Compare,{edges:compare,close:()=>setCompare(null)}),
       e("div",{className:"pdc-grid"},items.map(m=>{
         const id=m.scene_id, keep=id===keeperId, q=quality[id], meta=m.meta||{};
         const match=m.level ? LEVELS[m.level].label + " · " + Math.round(100*m.confidence)+"%" : "Longest";
         return e("article",{className:"pdc-tile"+(keep?" is-keep":selected.has(id)?" is-picked":""),key:id},
           e("div",{className:"pdc-tag"},keep?keepLabel:match),
-          sThumb(id,meta),sLink(id,meta),
+          sThumb(id,meta),sLink(id,meta),e("small",null,"#"+id),
+          e(QualityRow,{items,quality,id}),
           e("div",null,[meta.duration?fmtTime(meta.duration):null,qLabel(q),q&&q.br?(q.br/1e6).toFixed(1)+" Mbps":null].filter(Boolean).join(" · ")),
           e("div",null,estimate([id],quality),dates[id]?" · "+fmtDate(dates[id]):""),
           e("div",null,keep?match:m.coverage_b!=null?Math.round(m.coverage_b*100)+"% matched":"Reference"),
           e("div",{className:"pdc-vhead"},
             !manual && e(Button,{size:"sm",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?"Kept":"Keep"),
-            !manual && e(Button,{size:"sm",variant:"outline-info",title:"Transfer metadata and rename kept file",disabled:sampleMode||locked||keep||busy,onClick:()=>onTransfer(id,keeperId)},"Meta"),
+            !manual && e(Button,{size:"sm",variant:"outline-info",title:"Preview selected fields without renaming",disabled:keep||busy,onClick:()=>onTransfer(id,keeperId)},"Merge"),
             e(Form.Check,{type:"checkbox",label:"Select",disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
       })));
   };
@@ -496,6 +600,10 @@
     const [dryRun, setDryRun] = React.useState(true);
     const [skipGal, setSkipGal] = React.useState(true);
     const [excludeIds, setExcludeIds] = React.useState("");
+    const [filters,setFilters]=React.useState(defaultFilters);
+    const [history,setHistory]=React.useState(null);
+    const [merge,setMerge]=React.useState(null);
+    const [mergeError,setMergeError]=React.useState("");
     const [preview,setPreview] = React.useState([]);
     const [live,setLive] = React.useState(false);
     const [pending,setPending] = React.useState(false);
@@ -730,6 +838,9 @@
       return n;
     });
     const setVKeeper = (ckey, id) => {
+      const current=vClusters.find(c=>c.parent.scene_id===ckey);
+      const old=current && keeperOf(current);
+      if (old && old!==id) run("review",{kind:"keep",a:old,b:id}).catch(ex=>setErr(ex.message||String(ex)));
       setVKeepers((k) => Object.assign({}, k, { [ckey]: id }));
       setSelected((p) => { const n = new Set(p); n.delete(id); return n; });
     };
@@ -739,8 +850,8 @@
     const keeperOf = (c) => {
       if (keepMode === "MANUAL") return null;
       const o = vKeepers[c.parent.scene_id];
-      if (o != null) return o;
       const all = [c.parent.scene_id].concat(c.members.map((m) => m.scene_id));
+      if (o != null && all.includes(o)) return o;
       if (keepMode === "NEWEST" || keepMode === "OLDEST") {
         const dated = all.filter((id) => dates[id] != null);
         if (dated.length)
@@ -762,7 +873,7 @@
         : "KEEP - longest";
     // Changing mode re-derives every keeper, so drop manual picks and the
     // selection (an id selected for delete may have just become a keeper).
-    const switchKeepMode = (m) => { setKeepMode(m); setVKeepers({}); setSelected(new Set()); };
+    const switchKeepMode = (m) => { if(m==="MANUAL") setFilters(f=>({...f,sort:"default"})); setKeepMode(m); setVKeepers({}); setSelected(new Set()); };
     // Global select-all: ticks every non-keeper of every group at once,
     // following the active keep mode. Not offered in MANUAL (no keeper rule).
     const dupIdsOf = (c) => {
@@ -774,22 +885,46 @@
       cs.forEach((c) => dupIdsOf(c).forEach((id) => n.add(id)));
       return n;
     });
-    const transferMeta = async (fromId, toId) => {
-      if (!window.confirm(
-        "Copy this file's metadata (title, date, studio, performers, tags, URLs, rating) " +
-        "to the KEEP file, and rename the KEEP file after it?\n" +
-        "Performers/tags/URLs are merged; title/date/studio/rating are overwritten.")) return;
-      setBusy(true); setErr(null);
+    const updateFilters = next => {
+      setFilters(next); setSelected(new Set()); setVisibleCount(CLUSTERS_PAGE_SIZE);
+    };
+    const openHistory = async before => {
+      setBusy(true);
       try {
-        const r = await run("transfer_metadata", { from_scene_id: fromId, to_scene_id: toId, rename: true });
-        if (r && r.warning) setErr(r.warning);
-        await loadVideo();  // refresh titles/names from the synced index
-      } catch (ex) { setErr(ex.message || String(ex)); }
-      finally { setBusy(false); }
+        const data=await run("history",{before:before||0});
+        setHistory(old=>before&&old?{...data,events:[...old.events,...data.events]}:data);
+      } catch(ex) {setErr(ex.message||String(ex));}
+      finally {setBusy(false);}
+    };
+    const decide = async (kind,a,b) => {
+      if (kind==="ignore" && !window.confirm("Ignore this direct match (#"+a+" ↔ #"+b+") in future scans? Restore it from History. Other matching pairs may still link these videos.")) return;
+      setBusy(true);setErr(null);
+      try {
+        await run("review",{kind,a,b});
+        setSelected(new Set()); setVKeepers({});
+        await loadVideo();
+        if (kind==="restore") await openHistory();
+      } catch(ex) {setHistory(null);setErr(ex.message||String(ex));}
+      finally {setBusy(false);}
+    };
+    const transferMeta = async (a,b) => {
+      setBusy(true);setErr(null);setMergeError("");
+      try {setMerge(await run("preview_merge",{a,b}));}
+      catch(ex) {setErr(ex.message||String(ex));}
+      finally {setBusy(false);}
+    };
+    const applyMerge = async fields => {
+      setBusy(true);
+      try {
+        await run("merge",{a:merge.a,b:merge.b,token:merge.token,fields});
+        setMerge(null); await loadVideo();
+      } catch(ex) {setMergeError(ex.message||String(ex));}
+      finally {setBusy(false);}
     };
 
     const deleteSelected = async () => {
-      let ids = Array.from(selected);
+      const included=new Set(media==="video"?clusters.flatMap(c=>membersOf(c).map(i=>i.scene_id)):[]);
+      let ids = Array.from(selected).filter(id=>media!=="video"||included.has(id));
       // Belt and braces: never delete a current keeper, whatever the selection says.
       const ks = new Set(media === "video" ? vClusters.map(keeperOf) : iClusters.map(keeperOfImg));
       ids = ids.filter((id) => !ks.has(id));
@@ -825,6 +960,7 @@
           });
         }).filter(Boolean));
         setSelected(new Set());
+        if (media === "video") await loadVideo();
         if (r && r.failed && r.failed.length) setErr(`${r.failed.length} deletion(s) failed (see plugin log).`);
       } catch (ex) { setErr(ex.message || String(ex)); }
       finally { setBusy(false); }
@@ -891,13 +1027,13 @@
     const showPreview = live && running && media === "video";
     const source = showPreview ? preview : vClusters;
     const clusters = media === "image" ? iClusters
-      : (tab === "ALL" ? source : source.filter((c) => c.members.some((m) => m.level === tab)));
-    const vTotal = source.reduce((a, c) => a + c.members.length, 0);
+      : filterGroups(source,tab,filters,quality,keeperOf);
+    const vTotal = source.reduce((a, c) => a + c.edges.length, 0);
     const visibleClusters = clusters.slice(0, visibleCount);
 
     const tabBtn = (k, l) => e(Button, { key: k, size: "sm",
       variant: tab === k ? "primary" : "outline-secondary", className: "pdc-tab",
-      onClick: () => { setTab(k); setVisibleCount(CLUSTERS_PAGE_SIZE); } }, l);
+      onClick: () => { setSelected(new Set()); setTab(k); setVisibleCount(CLUSTERS_PAGE_SIZE); } }, l);
     const mediaBtn = (k, l) => e(Button, { key: k, size: "sm",
       variant: media === k ? "primary" : "outline-light", onClick: () => switchMedia(k) }, l);
 
@@ -929,7 +1065,7 @@
 
     return e("div", { className: "pdc-page" },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.16.1" : "Partial Duplicate Checker · 0.16.1"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.17.0" : "Partial Duplicate Checker · 0.17.0"),
         sampleMode ? e("p", {className:"pdc-sub"}, "Test sample · No deletion or metadata changes · ",
           e("a",{href:"/partial-duplicates"},"Back to main index")) :
         e("p", { className: "pdc-sub" },
@@ -956,6 +1092,8 @@
           onClick: () => setShowSettings((v) => !v) }, e(Icon, { icon: FA.faCog || FA.faGear }), " Settings"),
         !sampleMode && e(Button, { size: "sm", variant: showHelp ? "info" : "outline-info",
           onClick: () => setShowHelp((v) => !v) }, showHelp ? "Hide help" : "Help")),
+      history && e(HistoryDialog,{data:history,close:()=>setHistory(null),busy,locked:running,next:openHistory,restore:(a,b)=>decide("restore",a,b)}),
+      merge && e(MergeDialog,{plan:merge,close:()=>setMerge(null),apply:applyMerge,busy,error:mergeError,blocked:sampleMode||running}),
       showPreview && e('p',{role:'status'},'Provisional matches · comparison only. Final groups may change.'),
       showHelp ? e("div", { className: "pdc-help" },
         e("div", { className: "pdc-help-head" }, e("strong", null, "Help"),
@@ -1020,6 +1158,7 @@
         e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setErr(null)},"Dismiss")) : null,
       media === "video"
         ? e(React.Fragment, null,
+            e(ReviewFilters,{filters,update:updateFilters,total:source.length,count:clusters.length,manual:keepMode==="MANUAL",history:()=>openHistory()}),
             e("div", { className: "pdc-tabs" }, tabBtn("ALL", `All (${vTotal})`),
               tabBtn("DUPLICATE", "Duplicate"), tabBtn("PART", "Part"), tabBtn("CUT", "Cut/Montage")),
             e("div", { className: "pdc-keepbar" },
@@ -1089,7 +1228,7 @@
             e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, "Clear"))
         : null,
       clusters.length === 0
-        ? e("div", { className: "pdc-empty" }, running ? "Scanning..."
+        ? e("div", { className: "pdc-empty" }, media==="video" && source.length ? "No groups match these filters." : running ? "Scanning..."
             : `No ${media} duplicates yet. Run a scan.`)
         : e(React.Fragment, null,
             e("div", { className: "pdc-clusters" },
@@ -1101,7 +1240,7 @@
                 : visibleClusters.map((c) => e(VideoCard, { key: c.parent.scene_id, cluster: c,
                     keeperId: keeperOf(c), keepLabel: keepLabelFor(c), dates, quality, selected,
                     manual: keepMode === "MANUAL", busy, locked: !!running,
-                    onToggle: toggle, onAll: selAll, onSetKeeper: setVKeeper, onTransfer: transferMeta }))),
+                    onToggle: toggle, onAll: selAll, onSetKeeper: setVKeeper, onIgnore:(a,b)=>decide("ignore",a,b), onTransfer: transferMeta }))),
             clusters.length > visibleCount
               ? e("div", { className: "pdc-loadmore" },
                   e("span", { className: "pdc-loadmore-note" },
@@ -1139,5 +1278,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.16.1)`);
+  console.log(`${LOG} plugin loaded (v0.17.0)`);
 })();

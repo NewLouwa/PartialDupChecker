@@ -159,3 +159,29 @@ A worker marked **Paused outside Stash** is suspended by the operating system.
 Its progress stays visible. Resume it from its host. The in-app Resume button
 is reserved for workers paused through this interface. Expand the warning
 summary for skipped scenes and the number of unverified pairs.
+
+## Review tools in 0.17
+
+Filter by direct match confidence, duration in minutes, total file size in GiB
+and minimum resolution (shorter side of the primary file). One video on the
+same matching pair must meet all file filters. Whole groups remain visible.
+Changing filters clears the selection. Group selection still includes all
+non-kept members. Sort by estimated savings to prioritize review. Unknown
+sizes sort last. Manual mode has no protected copy or savings ranking.
+
+Most pixels, Highest bitrate and Longest compare measured values in the group.
+These labels do not measure perceived quality. Compare the passages to check.
+
+Open Review pairs to ignore a direct match. History can restore it. Pairs are
+identified by their two Stash scene IDs across scans. A third video can still
+link both scenes into a common group. Removing the plugin index removes its
+history and ignored pairs. History records explicit keeper picks, ignores,
+restores, selective merges and video removals going forward. It stores IDs,
+timestamps and field names, without copies of the metadata. It is not a backup.
+Keeper picks are local to the current view.
+
+Choose Merge on a source card. The protected video is the destination. Check
+only the proposed values you want. Lists add missing entries, existing scalar
+values are replaced only if selected. A changed preview must be reopened.
+Applying a merge never renames or deletes files. The test sample supports
+preview, local decisions and restore. Stash metadata updates are disabled there.
