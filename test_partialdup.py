@@ -468,6 +468,14 @@ class MatchScaleTests(unittest.TestCase):
         cfg["max_bucket"] = 4
         self.assertEqual(partialdup._candidate_pairs(data, cfg), [])
 
+    def test_reconfirmation_requires_numpy_before_start(self):
+        with patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 9999}), \
+             patch.object(partialdup, "_get_config", return_value={"mode":"hybrid"}), \
+             patch.object(partialdup, "_dep_available", return_value=False), \
+             patch.object(partialdup, "_spawn_worker", side_effect=AssertionError):
+            with self.assertRaisesRegex(partialdup.PdcError, "NumPy"):
+                partialdup.action_reconfirm({})
+
     def test_preview_batches_and_isolation(self):
         conn = partialdup._connect()
         self.addCleanup(conn.close)

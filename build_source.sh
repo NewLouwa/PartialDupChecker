@@ -16,8 +16,7 @@ mkdir -p dist
 
 # NOTE: never ship a `manifest` file in the zip - Stash's package manager writes
 # its own manifest into the install dir to track the package; shipping one breaks
-# the install. _vendor is bundled only when SLIM is unset (the prod image already
-# has numpy/Pillow, so a slim zip is the default source build).
+# the install. Bundle _vendor unless SLIM is set. See SOURCE.md for the wheel.
 FILES="partial_dup_checker.yml partialdup.py reconfirm.py partialdup.js partialdup.css README.md HELP.md"
 [ -z "${SLIM:-}" ] && [ -d _vendor ] && FILES="$FILES _vendor"
 

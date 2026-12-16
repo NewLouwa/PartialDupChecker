@@ -3,7 +3,7 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.16.0-dev] - Unreleased
+## [0.16.0] - 2026-12-16
 
 - Pause video jobs at progress checkpoints and run confirmation independently.
 - Inspect provisional matches without changing the last committed groups.

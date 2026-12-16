@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.16.0-dev"
+VERSION = "0.16.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -1546,6 +1546,11 @@ def action_reconfirm(args):
             raise PdcError("A job is already running")
         if cfg["mode"] != "hybrid":
             raise PdcError("Choose Hybrid mode first")
+        if not _dep_available("numpy"):
+            raise PdcError("NumPy unavailable. Install a compatible version before confirmation.")
+        ffmpeg, _ = _ffmpeg_paths(cfg)
+        if not ffmpeg or not shutil.which(ffmpeg):
+            raise PdcError("FFmpeg unavailable. Check your executable path.")
         resume = args.get("resume") is True
         if resume and (not old.get("reconfirm") or old.get("phase") == "done"):
             raise PdcError("No interrupted confirmation")

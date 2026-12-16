@@ -21,6 +21,16 @@ To publish an update: rebuild (`./build_source.sh`, or the same steps on Windows
 then commit and fast-forward the `dist/` contents to the `source` branch. The version string embeds
 a build stamp so Stash offers it as an update.
 
+### 0.16.0 runtime
+
+The source ZIP includes the complete upstream NumPy 2.5.5 wheel contents
+and license notices under _vendor for CPython 3.12 on Alpine x86-64.
+Wheel SHA-256: 7fb87c4bcc73850ef433a0c42f096b010d3d3d284e9d00028bb030b43df3d078.
+Host packages take precedence. Other platforms should install native NumPy.
+The host also provides FFmpeg, Pillow and requests. To reproduce the bundle,
+extract the verified wheel into an empty _vendor before running build_source.sh
+with SLIM unset.
+
 ## Self-hosted alternative
 
 ## 1. Build the package

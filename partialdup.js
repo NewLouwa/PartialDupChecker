@@ -1124,5 +1124,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.16.0-dev)`);
+  console.log(`${LOG} plugin loaded (v0.16.0)`);
 })();
