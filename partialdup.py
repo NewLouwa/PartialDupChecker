@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -248,6 +248,8 @@ DEFAULT_CONFIG = {
 
 
 def _db_path():
+    if PLUGIN_ID == 'pdc_preview_016':
+        return os.path.join(tempfile.gettempdir(), 'pdc-preview-016.sqlite')
     return os.environ.get("PDC_DB") or os.path.join(
         tempfile.gettempdir(), ".partialdup.sqlite"
     )
@@ -1500,6 +1502,8 @@ def action_pause(args):
         st = action_scan_status({})
         if not st.get("running") or st.get("scope") != "video" or not st.get("worker_alive"):
             raise PdcError("No active video job")
+        if st.get("external_pause"):
+            raise PdcError("Worker suspended outside Stash. Resume it from the host.")
         if type(args.get("paused")) is not bool:
             raise PdcError("Expected paused boolean")
         _meta_set(conn, "pause_for", st["started_at"] if args["paused"] else None)
@@ -1593,12 +1597,26 @@ def _recheck(sc, resume):
         conn.close()
 
 
+def _process_paused(pid):
+    """Linux reports stopped workers as alive. Never signal them here."""
+    if sys.platform.startswith("linux") and pid:
+        try:
+            with open(f"/proc/{int(pid)}/status", encoding="utf-8", errors="replace") as stream:
+                return any(line.startswith("State:") and line.split()[1] in ("T", "t")
+                           for line in stream)
+        except (OSError, ValueError, TypeError, IndexError):
+            pass
+    return False
+
+
 def action_scan_status(args):
     conn = _connect()
     try:
         st = _meta_get(conn, "scan_status", {}) or {}
         st["pause_pending"] = bool(st.get("started_at") and _meta_get(conn, "pause_for") == st["started_at"])
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
+        if st.get("running") and st["worker_alive"] and _process_paused(st["worker_pid"]):
+            st.update(paused=True, external_pause=True)
         if st.get("running") and not st.get("worker_pid") and time.time() - st.get("started_at", 0) > 30:
             st.update(running=False, phase="interrupted")
         if st.get("running") and st.get("worker_pid") and not st["worker_alive"]:
@@ -2324,6 +2342,13 @@ def main():
 
     # Detached worker is not a request/response action — it runs the pipeline and
     # writes progress to the DB until done.
+    if PLUGIN_ID == "pdc_preview_016":
+        internal = (action == "__worker" and "args" not in payload and
+                    args.get("kind") in ("reconfirm", "resume"))
+        if not internal and action not in {"check", "clusters", "results", "get_config",
+                                           "scan_status", "image_clusters", "pause_video", "reconfirm"}:
+            _write(None, "Disabled in test sample")
+            return
     if action == "__worker":
         if args.get("kind") in ("reconfirm", "resume"):
             sys.modules["partialdup"] = sys.modules[__name__]

@@ -12,6 +12,7 @@
 .pdc-sub a { white-space: nowrap; }
 
 .pdc-toolbar {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: .75rem;
@@ -295,3 +296,10 @@
 .pdc-players { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; }
 .pdc-players video { width:100%; aspect-ratio:16/9; max-height:65vh; background:#000; }
 @media(max-width:640px) { .pdc-players {grid-template-columns:1fr;} .pdc-players video {max-height:28vh;} }
+
+.pdc-paused { display:inline-flex; background:#47391e; color:#ffde95; font-weight:600; padding:.45rem .8rem; border-radius:.45rem; }
+.pdc-note,.pdc-issues { color:#cad7df; margin:.6rem 0; font-size:.9rem; }
+.pdc-issues summary { cursor:pointer; padding:.55rem .8rem; color:#f2c774; background:#293440; border-radius:.4rem; }
+.pdc-issues > :not(summary) { padding:.25rem .8rem; }
+.pdc-test-link { white-space:nowrap; color:#91dfce !important; }
+.pdc-error button { margin-left:.6rem; }

@@ -3,6 +3,13 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.1] - 2026-12-16
+
+- Distinguish Linux process suspension from in-app pause and show pair progress.
+- Collapse skipped scenes and failed confirmations into one expandable panel.
+- Add a separate menu link and restricted operations for optional sample builds.
+- Show file and direct match counts on each group.
+
 ## [0.16.0] - 2026-12-16
 
 - Pause video jobs at progress checkpoints and run confirmation independently.

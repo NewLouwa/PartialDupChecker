@@ -476,6 +476,22 @@ class MatchScaleTests(unittest.TestCase):
             with self.assertRaisesRegex(partialdup.PdcError, "NumPy"):
                 partialdup.action_reconfirm({})
 
+    def test_stopped_process_is_not_a_stash_pause(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        partialdup._set_status(conn, phase="enumerating", worker_pid=os.getpid(), running=True)
+        with patch.object(partialdup, "_process_paused", return_value=True):
+            st = partialdup.action_scan_status({})
+            self.assertTrue(st["external_pause"] and st["paused"] and st["worker_alive"])
+            with self.assertRaises(partialdup.PdcError):
+                partialdup.action_pause({"paused": False})
+
+    def test_sample_isolation(self):
+        with patch.object(partialdup, "PLUGIN_ID", "pdc_preview_016"):
+            self.assertNotEqual(partialdup._db_path(), _TMP_DB)
+            for op in ("delete_scenes", "transfer_metadata", "scan", "reset", "delete_images"):
+                self.assertIn("Disabled", _run_main({"action": op})["error"])
+
     def test_preview_batches_and_isolation(self):
         conn = partialdup._connect()
         self.addCleanup(conn.close)

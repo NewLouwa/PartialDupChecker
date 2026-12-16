@@ -83,3 +83,11 @@ Settings > Plugins > **Available Plugins** > **Add Source**:
 
 Then find "Partial Duplicate Checker" under that source and click Install. Updates
 appear there whenever you rebuild + re-host with a newer build stamp.
+
+## Optional test menu
+
+Run python build_preview.py partial_dup_checker.zip pdc_preview_016 on a
+trusted release. Install that separate directory alongside the main plugin.
+Provide an independent, filtered plugin index named pdc-preview-016.sqlite
+in the worker's temporary directory. Never link it to the main database.
+The sample registers /partial-duplicates-preview and its own menu entry.

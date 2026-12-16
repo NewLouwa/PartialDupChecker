@@ -146,3 +146,16 @@ the end. No video is edited or deleted.
 - Potential savings count the logical sizes of distinct file IDs excluding the
   protected copy. Selection totals cover the ticked files. Unknown sizes are
   flagged. Shared data, snapshots and hard links can reduce actual savings.
+
+### Test sample and pause states
+
+When the optional sample plugin is installed, **DupChecker Test** opens a
+separate index. Choose Compare, then select a matching pair from the first
+dropdown. Only direct matches have timing data. Selection and Keep are local
+to the page. Deletion, metadata transfer and library scans are disabled.
+Confirm only runs on indexed sample videos.
+
+A worker marked **Paused outside Stash** is suspended by the operating system.
+Its progress stays visible. Resume it from its host. The in-app Resume button
+is reserved for workers paused through this interface. Expand the warning
+summary for skipped scenes and the number of unverified pairs.

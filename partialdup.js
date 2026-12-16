@@ -20,7 +20,8 @@
   const FA = api.libraries.FontAwesomeSolid;
 
   const PLUGIN_ID = "partial_dup_checker";
-  const ROUTE = "/partial-duplicates";
+  const sampleMode = PLUGIN_ID === "pdc_preview_016";
+  const ROUTE = sampleMode ? "/partial-duplicates-preview" : "/partial-duplicates";
   const NATIVE_ROUTE = "/sceneDuplicateChecker";
   const LOG = "[partialdup]";
 
@@ -423,7 +424,7 @@
     const edges = (cluster.edges || []).filter(edge=>edge.runs && edge.runs.length);
     return e("section",{className:"pdc-cluster"},
       e("div",{className:"pdc-vhead"},
-        e("strong",null,items.length+" files"),
+        e("strong",null,items.length+" files · "+edges.length+" matched pairs"),
         !manual && e("span",{title:"Logical sizes of non-kept files. Actual free space may differ."},
           "Potential savings " + estimate(rows.map(m=>m.scene_id),quality)),
         e(Button,{size:"sm",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
@@ -440,7 +441,7 @@
           e("div",null,keep?match:m.coverage_b!=null?Math.round(m.coverage_b*100)+"% matched":"Reference"),
           e("div",{className:"pdc-vhead"},
             !manual && e(Button,{size:"sm",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?"Kept":"Keep"),
-            !manual && e(Button,{size:"sm",variant:"outline-info",title:"Transfer metadata and rename kept file",disabled:locked||keep||busy,onClick:()=>onTransfer(id,keeperId)},"Meta"),
+            !manual && e(Button,{size:"sm",variant:"outline-info",title:"Transfer metadata and rename kept file",disabled:sampleMode||locked||keep||busy,onClick:()=>onTransfer(id,keeperId)},"Meta"),
             e(Form.Check,{type:"checkbox",label:"Select",disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
       })));
   };
@@ -902,7 +903,7 @@
 
     const scan = status || {};
     const counts = (done, total) => (done || 0) + "/" + (total || 0);
-    const step = scan.paused ? 'Paused' : scan.pause_pending ? 'Pausing after current operation' : {
+    const step = scan.pause_pending && !scan.paused ? 'Pausing after current operation' : {
       enumerating: "Reading scene list",
       fallback: "FFmpeg fallback for scene " + scan.current_scene,
       indexing: "Indexing " + counts(scan.scenes_done, scan.scenes_total),
@@ -911,7 +912,12 @@
       confirming: "Deep confirmation " + counts(scan.confirmed, scan.confirm_total),
       "img-matching": "Comparing " + scan.images_total + " images",
     }[scan.phase] || scan.phase;
-    const progress = running
+    const paused = running && scan.paused;
+    const progress = paused
+      ? e("span", { className:"pdc-paused", role:"status" },
+          scan.external_pause ? "⏸ Paused outside Stash" : "⏸ Paused", " · ", step,
+          scan.confirm_total ? " (" + (100*(scan.confirmed||0)/scan.confirm_total).toFixed(1) + "%)" : "")
+      : running
       ? e("span", { className: "pdc-status" }, e(Spinner, { animation: "border", size: "sm" }), " " + step)
       : scan.phase === "done"
         ? e("span", { className: "pdc-status" }, scan.scope === "images"
@@ -923,30 +929,32 @@
 
     return e("div", { className: "pdc-page" },
       e("div", { className: "pdc-header" },
-        e("h3", null, "Partial Duplicate Checker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.16.1" : "Partial Duplicate Checker · 0.16.1"),
+        sampleMode ? e("p", {className:"pdc-sub"}, "Test sample · No deletion or metadata changes · ",
+          e("a",{href:"/partial-duplicates"},"Back to main index")) :
         e("p", { className: "pdc-sub" },
           "Cuts/parts/montages and near-duplicate images Stash's built-in checker can't see. ",
           e("a", { href: NATIVE_ROUTE }, "Built-in checker"))),
-      e("div", { className: "pdc-media" }, mediaBtn("video", "Videos"), mediaBtn("image", "Images")),
+      !sampleMode && e("div", { className: "pdc-media" }, mediaBtn("video", "Videos"), mediaBtn("image", "Images")),
       e("div", { className: "pdc-toolbar" },
-        e(Button, { variant: "primary", disabled: running, onClick: startScan },
-          running ? "Scanning..." : media === "image" ? "Scan images" : "Scan videos"),
+        !sampleMode && e(Button, { variant: "primary", disabled: running, onClick: startScan },
+          paused ? "Paused" : running ? "Scanning..." : media === "image" ? "Scan images" : "Scan videos"),
         media === "video" && !running && e(Button,{disabled:pending||busy,onClick:()=>control("reconfirm")},"Confirm only"),
         media === "video" && !running && scan.reconfirm && ["interrupted","error"].includes(scan.phase) &&
           e(Button,{disabled:pending,onClick:()=>control("reconfirm",{resume:true})},"Resume checkpoint"),
-        running && scan.scope === "video" && scan.worker_alive && e(Button,{disabled:pending,
+        running && !scan.external_pause && scan.scope === "video" && scan.worker_alive && e(Button,{disabled:pending,
           onClick:()=>control("pause_video",{paused:!scan.pause_pending})},scan.pause_pending?"Resume":"Pause"),
         running && media==="video" && scan.preview_revision>0 && e(Button,{onClick:()=>setLive(!live)},
           live?"Back to saved groups":"Preview · "+preview.length+" groups"),
         progress,
-        running && !scan.reconfirm ? e(Button, { size: "sm", variant: "outline-danger", onClick: cancelScan,
+        running && jobId && !paused && !scan.reconfirm ? e(Button, { size: "sm", variant: "outline-danger", onClick: cancelScan,
           title: "Stops the job in Stash's own Job Queue (same as cancelling it from there)" },
           "Cancel scan") : null,
         (status && status.running && status.worker_alive === false)
           ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, "Reset stuck scan") : null,
-        e(Button, { size: "sm", variant: showSettings ? "secondary" : "outline-secondary", className: "pdc-help-btn",
+        !sampleMode && e(Button, { size: "sm", variant: showSettings ? "secondary" : "outline-secondary", className: "pdc-help-btn",
           onClick: () => setShowSettings((v) => !v) }, e(Icon, { icon: FA.faCog || FA.faGear }), " Settings"),
-        e(Button, { size: "sm", variant: showHelp ? "info" : "outline-info",
+        !sampleMode && e(Button, { size: "sm", variant: showHelp ? "info" : "outline-info",
           onClick: () => setShowHelp((v) => !v) }, showHelp ? "Hide help" : "Help")),
       showPreview && e('p',{role:'status'},'Provisional matches · comparison only. Final groups may change.'),
       showHelp ? e("div", { className: "pdc-help" },
@@ -1000,11 +1008,16 @@
             e("a", { href: "/settings?tab=plugins" }, "Settings > Plugins"),
             "; gallery dry-run / skip toggles live in the Images toolbar."));
       })() : null,
-      scan.errors > 0 ? e("details", { className: "pdc-error" },
-        e("summary", null, scan.errors + " skipped scenes (up to 100 listed)"),
-        ...(scan.failures || []).map((item) => e("div", { key: item.id },
-          e("a", { href: "/scenes/" + item.id }, "Scene " + item.id), " — " + item.reason))) : null,
-      err ? e("div", { className: "pdc-error" }, `Error: ${err}`) : null,
+      scan.external_pause && running && e("p",{className:"pdc-note"},
+        "This worker was suspended on the host. Its progress is saved. Stash queue controls do not apply."),
+      (scan.errors || scan.confirm_failed) ? e("details", { className:"pdc-issues" },
+        e("summary", null, [scan.errors && (scan.errors+" skipped scenes"), scan.confirm_failed && (scan.confirm_failed+" unverified pairs")].filter(Boolean).join(" · ")),
+        scan.confirm_failed > 0 && e("p",null,"Video confirmation failed for these pairs. Earlier matches remain provisional."),
+        ...(scan.failures || []).map(item=>e("div",{key:item.id},
+          e("a",{href:"/scenes/"+item.id,target:"_blank",rel:"noreferrer"},"Scene "+item.id)," — ",item.reason)),
+        scan.errors > (scan.failures||[]).length && e("small",null,"Only the first reported scenes are listed.")) : null,
+      err ? e("div",{className:"pdc-error",role:"alert"},String(err).replace(/^Error:\s*/i,""),
+        e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setErr(null)},"Dismiss")) : null,
       media === "video"
         ? e(React.Fragment, null,
             e("div", { className: "pdc-tabs" }, tabBtn("ALL", `All (${vTotal})`),
@@ -1071,7 +1084,7 @@
       !showPreview && selected.size > 0
         ? e("div", { className: "pdc-delbar" },
             e("span", null, `${selected.size} selected`, media==='video'?' · '+estimate([...selected].filter(id=>!vClusters.some(c=>keeperOf(c)===id)),quality):null),
-            e(Button, { variant: "danger", size: "sm", disabled: busy || (running && media==='video'), onClick: deleteSelected },
+            e(Button, { variant: "danger", size: "sm", disabled: sampleMode || busy || (running && media==='video'), onClick: deleteSelected },
               busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s)`),
             e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, "Clear"))
         : null,
@@ -1109,13 +1122,15 @@
   try { api.register.route(ROUTE, PartialDupPage); }
   catch (ex) { console.error(`${LOG} register.route failed`, ex); }
   try {
-    api.patch.before("MainNavBar.UtilityItems", function (props) {
+    if (!sampleMode) api.patch.before("MainNavBar.UtilityItems", function (props) {
       if (getNavPref() === "menu") return [{ children: props.children }];
       return [{ children: e(React.Fragment, null, props.children, e(NavButton, null)) }];
     });
   } catch (ex) { console.error(`${LOG} navbar patch failed`, ex); }
   try {
     api.patch.before("MainNavBar.MenuItems", function (props) {
+      if (sampleMode) return [{children:e(React.Fragment,null,props.children,
+        e("a",{href:ROUTE,className:"nav-link pdc-test-link",title:"Isolated review sample"},"DupChecker Test"))}];
       if (getNavPref() === "icon") return [{ children: props.children }];
       const link = e("div", { key: "pdc-menu", className: "nav-link pdc-menu-link", role: "button",
         onClick: () => navigateTo(ROUTE), title: "Partial Duplicate Checker" },
@@ -1124,5 +1139,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.16.0)`);
+  console.log(`${LOG} plugin loaded (v0.16.1)`);
 })();

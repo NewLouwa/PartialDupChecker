@@ -25,7 +25,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  let status={};
  const client={query:async()=>({data:{findScenes:{scenes:[1,2].map(id=>({id,files:[{id,width:1280,height:720,size:1073741824}]}))}}}),
  mutate:async({variables:{args}})=>{
- if(args.action==="reconfirm")status={scope:"video",running:true,worker_alive:true,reconfirm:true,phase:"confirming",confirmed:20,confirm_total:40,preview_revision:20};
+ if(args.action==="reconfirm")status={scope:"video",running:true,worker_alive:true,reconfirm:true,phase:"confirming",errors:8,confirm_failed:5,confirmed:20,confirm_total:40,preview_revision:20};
  if(args.action==="pause_video")status={...status,paused:args.paused,pause_pending:args.paused};
  return {data:{runPluginOperation:args.action==="scan_status"?status:args.action==="clusters"?{clusters:[group]}:{}}};
  }};
@@ -47,7 +47,11 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  const times=await page.locator("video").evaluateAll(els=>els.map(x=>x.currentTime));
  console.log("times",times);
  assert(Math.abs(times[0]-times[1]-2)<.25);
- await click("Close"); await click("Confirm only"); await click("Pause"); await click("Resume");
+ await click("Close"); await click("Confirm only"); await click("Pause");
+ await page.getByText(/Paused · Deep confirmation 20\/40/).waitFor();
+ assert.equal(await page.locator("details.pdc-issues[open]").count(),0);
+ assert.match(await page.locator("details.pdc-issues summary").innerText(),/8 skipped scenes · 5 unverified pairs/);
+ await click("Resume");
  await page.getByRole("button",{name:/Preview .*1 groups/}).click();
  assert.equal(await page.locator(".pdc-tile input:enabled").count(),0);
  await page.setViewportSize({width:390,height:844});
