@@ -2,8 +2,8 @@
   name: Partial Duplicate Checker
   metadata:
     description: Finds partial video duplicates (cuts/parts/montages) and near-duplicate images that Stash's whole-file phash misses. Clusters under the longest video, pick which copy to keep, opt-in delete, and similar-image galleries.
-  version: "0.16.0-20261216-170734"
-  date: "2026-12-16 17:07:34"
+  version: "0.16.1-20261216-175226"
+  date: "2026-12-16 17:52:26"
   path: partial_dup_checker.zip
-  sha256: e8205bf0d5fed722bd36f9b7fd643ac7f97c2a414d11c40e5806ba3f96783b2a
+  sha256: 9ea7ebb8fe782b901f83108d9dd73178c3f7cfb3c395c814c14a24b9a3794c3d
   requires: []
