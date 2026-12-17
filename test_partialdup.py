@@ -594,7 +594,8 @@ class MatchScaleTests(unittest.TestCase):
                 return {"sceneDestroy": True}
             return {"findScene":{"files":[dict(path="/x/4.mp4",fingerprints=[dict(type="oshash",value="h4")])]}}
         with patch.object(partialdup,"_SERVER_CONNECTION",{"Port":9999}),patch.object(partialdup,"_gql_data",fake):
-            self.assertEqual(partialdup.action_delete_scenes(dict(scene_ids=[4]))["deleted"],[4])
+            partialdup._meta_set(conn, "config", {"temporary_trash":False})
+            self.assertEqual(partialdup.action_delete_scenes(dict(scene_ids=[4],trash=False))["deleted"],[4])
         partialdup._set_status(conn,phase="enumerating",worker_pid=os.getpid(),running=True,reconfirm=True)
         with patch.object(partialdup,"_ffmpeg_paths", return_value=("ff",None)), \
              patch.object(partialdup,"_deep_segments",return_value=_segs(self.vocab[:20])) as deep:
@@ -727,6 +728,23 @@ class ClusterTests(unittest.TestCase):
         self.conn.close()
         partialdup._SERVER_CONNECTION = None
 
+    def test_ignore_in_group_is_atomic_and_allows_new_matches(self):
+        args = dict(kind="ignore_in_group", a=50, peers=[100, 20])
+        for peers in ([100], [100, 30], [20, 20], [], [False]):
+            with self.assertRaises(partialdup.PdcError):
+                partialdup.action_review(dict(args, peers=peers))
+        self.assertEqual(partialdup.action_history({})["ignored"], [])
+        self.assertEqual(partialdup.action_review(args)["count"], 2)
+        self.assertEqual(partialdup.action_history({})["ignored"], [[20,50],[50,100]])
+        self.assertEqual(partialdup.action_media_list({})["items"], [])
+        self.assertEqual(partialdup._clusters(self.conn)[0]["members"][0]["scene_id"], 30)
+        with self.conn:
+            self.conn.execute("INSERT INTO groups(level,scene_a,scene_b,confidence,runs_json) VALUES('CUT',50,30,0.8,'[]')")
+        self.assertEqual(partialdup._clusters(self.conn)[0]["size"], 2)
+        for peer in args["peers"]:
+            partialdup.action_review(dict(kind="restore", a=peer, b=50))
+        self.assertEqual(partialdup.action_results({})["total"], 4)
+
     def test_ignore_is_symmetric_survives_rebuild_and_can_be_restored(self):
         partialdup.action_review(dict(kind="ignore", a=20, b=50))
         self.assertEqual(partialdup.action_results({})["total"], 2)
@@ -739,6 +757,26 @@ class ClusterTests(unittest.TestCase):
         partialdup.action_review(dict(kind="restore",a=50,b=20))
         self.assertEqual(partialdup.action_results({})["total"], 3)
         self.assertEqual([x["kind"] for x in partialdup.action_history({})["events"]], ["restore","ignore"])
+
+    def test_blacklist_across_groups_and_restore(self):
+        partialdup.action_review(dict(kind="ignore", a=20, b=50))
+        with self.conn:
+            partialdup._meta_set(self.conn, "scan_status", dict(running=True, parked=True))
+        partialdup.action_media_list(dict(kind="block", scene_ids=[100,100]))
+        self.assertEqual(partialdup.action_media_list({})["items"][0]["scene_id"],100)
+        self.assertEqual(partialdup.action_results({})["total"],0)
+        self.assertFalse(partialdup.action_clusters({})["clusters"])
+        with patch.object(partialdup,"_SERVER_CONNECTION",True), patch.object(partialdup,"_gql_data") as call:
+            self.assertFalse(partialdup.action_delete_scenes(dict(scene_ids=[100]))["deleted"])
+            call.assert_not_called()
+        partialdup.action_media_list(dict(kind="restore",scene_ids=[100]))
+        self.assertEqual(partialdup.action_results({})["total"],2)
+        self.assertTrue(partialdup.action_scan_status({})["parked"])
+
+    def test_blacklist_batch_is_atomic(self):
+        with self.assertRaises(partialdup.PdcError):
+            partialdup.action_media_list(dict(kind="block",scene_ids=[100,99999]))
+        self.assertEqual(partialdup.action_media_list({})["items"],[])
 
     def test_cannot_ignore_transitive_pair(self):
         with self.assertRaises(partialdup.PdcError):
@@ -782,6 +820,66 @@ class ClusterTests(unittest.TestCase):
         lvl = {m["scene_id"]: m["level"] for m in c["members"]}
         self.assertEqual(lvl[20], "CUT")   # via its (50,20) edge
 
+    def test_restore_without_hard_links(self):
+        from pathlib import Path
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve() / "original.mp4"
+            payload = target.with_suffix(".pdc-trash")
+            payload.write_bytes(b"synthetic media")
+            item = dict(path=str(target), identity=partialdup._file_identity(payload),
+                        size=payload.stat().st_size)
+            share = Mock(wraps=os)
+            share.name = "posix"
+            share.path = os.path
+            share.link.side_effect = OSError("Hard links unavailable")
+            with patch.object(partialdup, "os", share):
+                partialdup._restore_payload(item, payload)
+            share.link.assert_called_once()
+            self.assertEqual(target.read_bytes(), b"synthetic media")
+            self.assertFalse(payload.exists())
+
+    def test_trash_review_and_restore(self):
+        from pathlib import Path
+        partialdup._SERVER_CONNECTION = {"Port":9999}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            src = root / "video.mp4"
+            src.write_bytes(b"clip")
+            def fake(sc, query, variables):
+                if "sceneDestroy" in query:
+                    self.assertFalse(variables["i"]["delete_file"])
+                    return {"sceneDestroy":True}
+                return {"findScene":{"files":[{"path":str(src),"size":4}]},
+                        "configuration":{"general":{"stashes":[{"path":str(root)}]}}}
+            with patch.object(partialdup,"_gql_data",fake), patch.object(partialdup,"_bin_dir",return_value=root):
+                with self.conn:
+                    self.conn.execute("UPDATE scenes SET path=? WHERE scene_id=30",(str(src),))
+                self.assertFalse(partialdup.action_delete_scenes(dict(scene_ids=[30],trash=False))["deleted"])
+                self.assertEqual(partialdup.action_delete_scenes(dict(scene_ids=[30]))["deleted"],[30])
+                self.assertFalse(src.exists())
+                snapshot=partialdup.action_trash({})
+                item=snapshot["items"][0]
+                with self.assertRaises(partialdup.PdcError):
+                    partialdup.action_trash(dict(kind="empty",token="stale"))
+                src.write_bytes(b"new")
+                restore=dict(kind="restore",key=item["key"],token=snapshot["token"])
+                with self.assertRaises(partialdup.PdcError):
+                    partialdup.action_trash(restore)
+                self.assertEqual(src.read_bytes(),b"new")
+                src.unlink()
+                self.assertFalse(partialdup.action_trash(restore)["items"])
+                self.assertEqual(src.read_bytes(),b"clip")
+                def fail():
+                    raise partialdup.PdcError("Rejected")
+                with self.assertRaisesRegex(partialdup.PdcError,"Rejected"):
+                    partialdup._destroy_with_trash("scene",30,str(src),fail)
+                self.assertEqual(src.read_bytes(),b"clip")
+                partialdup._destroy_with_trash("scene",30,str(src),lambda:None)
+                snapshot=partialdup.action_trash({})
+                self.assertFalse(partialdup.action_trash(dict(kind="empty",token=snapshot["token"]))["items"])
+                self.assertFalse(Path(snapshot["items"][0]["stored"]).exists())
+
     def test_delete_scenes_purges_index(self):
         partialdup._SERVER_CONNECTION = {"Scheme": "http", "Port": 9999,
                                          "SessionCookie": {"Name": "s", "Value": "v"}}
@@ -792,7 +890,8 @@ class ClusterTests(unittest.TestCase):
             return {"sceneDestroy": True}
 
         with patch.object(partialdup, "_gql_data", fake):
-            res = partialdup.action_delete_scenes({"scene_ids": [30, 20], "delete_file": True})
+            partialdup._meta_set(self.conn,"config",{"temporary_trash":False})
+            res = partialdup.action_delete_scenes({"scene_ids": [30, 20], "delete_file": True,"trash":False})
         self.assertEqual(set(res["deleted"]), {30, 20})
         self.assertEqual(res["failed"], [])
         self.assertEqual(set(seen), {"30", "20"})

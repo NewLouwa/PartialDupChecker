@@ -85,8 +85,8 @@
       ["p", "In the auto keep modes the KEEP item is never selectable, so you can't " +
         "delete the copy you're keeping (use the Keep button to change which copy that " +
         "is). In MANUAL mode nothing is protected - whatever you tick gets deleted. " +
-        "Delete removes the selected items AND their files from disk - it cannot " +
-        "be undone."],
+        "By default files are moved to Trash until you empty it. Restoring a file does not recover Stash metadata. " +
+        "When temporary trash is off, deleting files is permanent."],
     ]},
     { t: "Settings - where", c: [
       ["p", "Two places, split by purpose. The Settings button here (toolbar) holds the " +
@@ -211,6 +211,11 @@
   // Scene info for the keep modes: created_at (date added to Stash; file
   // mod_time only as fallback) for Newest/Oldest, and resolution/bitrate for
   // Best quality. Fetched live from Stash so no plugin re-scan is needed.
+  const REMOVAL_INFO = gql`
+    query PartialDup_RemovalInfo($ids:[Int!]) {
+      findScenes(scene_ids:$ids){scenes{id title details date rating100 urls studio{id} tags{id} performers{id}}}
+    }
+  `;
   const SCENE_DATES = gql`
     query PartialDup_SceneInfo($ids: [Int!]) {
       findScenes(scene_ids: $ids) {
@@ -395,7 +400,7 @@
     });
   }
 
-  function ReviewFilters({filters,update,total,count,manual,history}) {
+  function ReviewFilters({filters,update,total,count,manual}) {
     const field=(key,label,max,step=1)=>e("label",{key},label,
       e("input",{type:"number",min:0,max,step,value:filters[key],placeholder:"Any",
         onChange:ev=>update({...filters,[key]:ev.target.value===""?"":String(Math.min(max,Math.max(0,Number(ev.target.value))))})}));
@@ -407,7 +412,6 @@
       e("label",null,"Savings",e("select",{disabled:manual,value:manual?"default":filters.sort,onChange:ev=>update({...filters,sort:ev.target.value})},
         e("option",{value:"default"},"Group order"),e("option",{value:"desc"},"Largest first"),e("option",{value:"asc"},"Smallest first"))),
       e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>update(defaultFilters)},"Reset filters"),
-      e(Button,{size:"sm",variant:"outline-info",onClick:history},"History"),
       e("small",null,count+" / "+total+" groups · Filters keep the entire group when one matching video meets the criteria."));
   }
 
@@ -419,6 +423,48 @@
   }
   const fieldLabels={title:"Title",date:"Date",details:"Details",rating100:"Rating / 100",studio_id:"Studio",tag_ids:"Tags",performer_ids:"Performers",urls:"URLs"};
   const valueText=v=>Array.isArray(v)?v.join(", ")||"—":v??"—";
+  function RemovalReview({trash,rows,quality,close,submit,locked,client}) {
+    const [checked,setChecked]=React.useState(()=>new Set(rows.map(x=>x.id)));
+    const [info,setInfo]=React.useState({});
+    React.useEffect(()=>{
+      let active=true;
+      const ids=[...new Set(rows.flatMap(x=>[x.id,x.keep]).filter(Boolean))];
+      (async()=>{
+        for(let i=0; active && i<ids.length; i+=20){
+          try {
+            const r=await client.query({query:REMOVAL_INFO,variables:{ids:ids.slice(i,i+20)},fetchPolicy:"no-cache"});
+            const scenes=r.data.findScenes.scenes;
+            if(active)setInfo(old=>({...old,...Object.fromEntries(scenes.map(x=>[x.id,x]))}));
+          } catch { /* leave the explicit unavailable warning in place */ }
+        }
+      })();
+      return ()=>{active=false;};
+    },[]);
+    const warning=({id,keep})=>{
+      if(!keep)return "Manual mode · No protected copy";
+      const a=info[id],b=info[keep];
+      if(!a||!b)return "Metadata not verified";
+      const diff=["title","details","date","rating100"].filter(k=>a[k]!=null&&a[k]!==""&&a[k]!==b[k]);
+      if(a.studio&&a.studio.id!==b.studio?.id)diff.push("studio");
+      for(const k of ["tags","performers","urls"])
+        if((a[k]||[]).some(x=>!(b[k]||[]).some(y=>(x.id??x)===(y.id??y))))diff.push(k);
+      return diff.length?"Missing or different on kept copy: "+diff.join(", "):"";
+    };
+    return e(ReviewDialog,{title:trash?"Move to temporary trash":"Review permanent deletion",close},
+      e("p",null,trash?"Files stay in DupChecker trash until you empty it. Stash entries and metadata are removed. Restore returns files only.":"Checked scenes and their files will be permanently deleted from disk. Metadata is not transferred."),
+      rows.map(row=>e("div",{className:"pdc-removal",key:row.id},
+        e("input",{type:"checkbox","aria-label":"Delete #"+row.id,checked:checked.has(row.id),onChange:()=>{
+          const n=new Set(checked); n.has(row.id)?n.delete(row.id):n.add(row.id);setChecked(n);
+        }}),sThumb(row.id,row.meta),
+        e("div",null,e("strong",null,"#"+row.id+" · "+estimate([row.id],quality)),
+          e("div",null,row.meta?.path||row.meta?.title||"Path unavailable"),
+          row.keep && e("div",{className:"text-success"},"Keep #"+row.keep+" · "+row.keptName),
+          e("div",{className:"text-warning"},warning(row))))),
+      e("div",{className:"pdc-vhead pdc-confirm"},
+        e("strong",null,checked.size+" selected · "+estimate([...checked],quality)),
+        e(Button,{variant:"danger",disabled:locked||!checked.size,onClick:()=>submit([...checked])},(trash?"Move to trash (":"Delete permanently (")+checked.size+")")));
+  }
+
   function MergeDialog({plan,close,apply,busy,error,blocked}) {
     const [fields,setFields]=React.useState([]);
     return e(ReviewDialog,{title:"Merge #"+plan.a+" → #"+plan.b,close},
@@ -434,7 +480,7 @@
       e(Button,{disabled:blocked||busy||!fields.length,onClick:()=>apply(fields)},"Apply selected ("+fields.length+")"));
   }
   function HistoryDialog({data,close,restore,next,busy,locked}) {
-    const labels={keep:"Keep picked",ignore:"Ignored",restore:"Restored",merge:"Merged",delete_file:"File deleted",remove_scene:"Scene removed"};
+    const labels={trash_file:"File moved to trash",ignore_media:"Media ignored",restore_media:"Media restored",keep:"Keep picked",ignore:"Ignored",restore:"Restored",merge:"Merged",delete_file:"File deleted",remove_scene:"Scene removed"};
     return e(ReviewDialog,{title:"Review history",close},
       e("h5",null,"Ignored pairs · "+data.ignored.length),
       data.ignored.map(([a,b])=>e("div",{className:"pdc-event",key:a+"-"+b},
@@ -647,7 +693,14 @@
     },[video]);
   }
 
-  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, busy, manual, locked }) => {
+  function reviewOrder(groups, ranks) {
+    if (!ranks) return groups;
+    // Keep split components adjacent even if the longest video was dismissed.
+    const rank = c => membersOf(c).reduce((n,m)=>Math.min(n,ranks.get(m.scene_id) ?? Infinity),Infinity);
+    return groups.map(c=>({c,n:rank(c)})).sort((a,b)=>a.n-b.n).map(x=>x.c);
+  }
+
+  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, onLocalIgnore, onBlock, onRemove, busy, manual, locked }) => {
     const [compare, setCompare] = React.useState(null);
     const parent = cluster.parent, items = [parent, ...cluster.members];
     const rows = items.filter(m=>m.scene_id!==keeperId);
@@ -660,6 +713,8 @@
         !manual && e("span",{title:"Logical sizes of non-kept files. Actual free space may differ."},
           "Potential savings " + estimate(rows.map(m=>m.scene_id),quality)),
         e(Button,{size:"sm",className:"pdc-open-compare",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
+        !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,onClick:()=>onBlock(items.map(x=>x.scene_id))},"Ignore group"),
+        !sampleMode && !manual && e(Button,{size:"sm",variant:"outline-danger",disabled:locked,onClick:()=>onRemove(rows.map(x=>x.scene_id))},"Delete "+rows.length+" duplicate"+(rows.length===1?"":"s")),
         e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:"Select all",onChange:()=>onAll(cluster,!all,keeperId)})),
       tip && e("div",{className:"pdc-tip"},
         e("span",null,"Suggested #"+tip.id+" · "+tip.reason),
@@ -683,6 +738,8 @@
           e("div",{className:"pdc-vhead"},
             !manual && e(Button,{size:"sm",className:"pdc-pick",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?"Kept":"Keep"),
             !manual && e(Button,{size:"sm",variant:"outline-info",title:"Preview selected fields without renaming",disabled:keep||busy,onClick:()=>onTransfer(id,keeperId)},"Merge"),
+            !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,title:"Hide only current matches for this video. Restore pairs in History.",onClick:()=>onLocalIgnore(cluster,id)},"Ignore in this group"),
+            !sampleMode && e(Button,{size:"sm",variant:"outline-danger",disabled:locked||keep,onClick:()=>onRemove([id])},"Delete file"),
             e(Form.Check,{type:"checkbox",label:"Select",disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
       })));
   };
@@ -742,6 +799,11 @@
     const [hidden,setHidden]=React.useState(new Set());
     useReviewKeys(media==="video");
     const [filters,setFilters]=React.useState(defaultFilters);
+    const reviewRanks = React.useRef(null);
+    const [bin,setBin]=React.useState(null);
+    const [imageReview,setImageReview]=React.useState(null);
+    const [removal,setRemoval]=React.useState(null);
+    const [blacklist,setBlacklist]=React.useState(null);
     const [history,setHistory]=React.useState(null);
     const [merge,setMerge]=React.useState(null);
     const [mergeError,setMergeError]=React.useState("");
@@ -761,6 +823,7 @@
     const [err, setErr] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
     const [showHelp, setShowHelp] = React.useState(false);
+    const [showFilters,setShowFilters]=React.useState(false);
     const [showSettings, setShowSettings] = React.useState(false);
     const [cfg, setCfg] = React.useState(null);        // full backend config
     const [draft, setDraft] = React.useState(() => ({})); // unsaved field edits
@@ -865,6 +928,7 @@
           if (prev && !(s && s.running)) {
             setLive(false); setPreview([]); revision = null;
             if (s && s.scope === "video") {
+              reviewRanks.current = null;
               if (mediaRef.current === "video") setSelected(new Set());
               await loadVideo();
             } else if (mediaRef.current === "image") await loadImage();
@@ -1037,11 +1101,29 @@
       } catch(ex) {setErr(ex.message||String(ex));}
       finally {setBusy(false);}
     };
+    const rememberOrder = () => {
+      reviewRanks.current = {tab,filters,keepMode,ranks:new Map(clusters.flatMap((c,i)=>
+        membersOf(c).map(m=>[m.scene_id,i])))};
+    };
+    const ignoreInGroup = async (cluster,a) => {
+      const peers = [...new Set(cluster.edges.filter(x=>x.a===a||x.b===a).map(x=>x.a===a?x.b:x.a))];
+      if (!peers.length || !window.confirm("Ignore #"+a+" only in this group?\nCurrent matches: "+peers.map(id=>"#"+id).join(", ")+
+        "\nNew matches are still allowed. Restore individual pairs in History. No files will be deleted.")) return;
+      setBusy(true); setErr(null);
+      try {
+        await run("review",{kind:"ignore_in_group",a,peers});
+        rememberOrder();
+        setSelected(new Set());
+        await loadVideo();
+      } catch(ex) {setErr(ex.message||String(ex));}
+      finally {setBusy(false);}
+    };
     const decide = async (kind,a,b) => {
       if (kind==="ignore" && !window.confirm("Ignore this direct match (#"+a+" ↔ #"+b+") in future scans? Restore it from History. Other matching pairs may still link these videos.")) return;
       setBusy(true);setErr(null);
       try {
         await run("review",{kind,a,b});
+        if (kind==="ignore") rememberOrder();
         setSelected(new Set()); setVKeepers({});
         await loadVideo();
         if (kind==="restore") await openHistory();
@@ -1063,25 +1145,52 @@
       finally {setBusy(false);}
     };
 
-    const deleteSelected = async () => {
+    const mediaList=async(kind="list",ids=[])=>{
+      if(kind==="block"&&!window.confirm("Ignore "+ids.length+" video(s) in all current and future matches? No files will be deleted. Restore from Ignored media.\n"+ids.map(id=>"#"+id).join(", ")))return;
+      setBusy(true);setErr(null);
+      try {
+        const data=await run("media_list",{kind,scene_ids:ids});
+        if(kind==="block") rememberOrder();
+        if(kind!=="block")setBlacklist(data.items);
+        if(kind!=="list"){
+          setSelected(new Set());await loadVideo();
+        }
+      }catch(ex){setBlacklist(null);setErr(ex.message||String(ex));}
+      finally{setBusy(false);}
+    };
+    const trash = cfg?.temporary_trash !== false;
+    const trashAction = async (kind,key) => {
+      if(busy) return;
+      setBusy(true); setErr(null);
+      try {
+        const result=await run("trash",{kind,key,token:bin?.token});
+        if(!result?.items) throw Error("Unable to read trash. Refresh the page.");
+        setBin(result);
+      } catch(ex) {setBin(null);setErr(ex.message||String(ex));}
+      finally {setBusy(false);}
+    };
+    const toggleTrash = async () => {
+      setBusy(true);setErr(null);
+      try {applyConfig(await run("set_config",{config:{temporary_trash:!trash}}));}
+      catch(ex){setErr(ex.message||String(ex));}
+      finally {setBusy(false);}
+    };
+    const deleteSelected = async (requested=null) => {
+      if(media==="video"&&(!Array.isArray(requested)||videoLocked||sampleMode||busy||pending))return;
       const included=new Set(media==="video"?clusters.flatMap(c=>membersOf(c).map(i=>i.scene_id)):[]);
-      let ids = Array.from(selected).filter(id=>media!=="video"||included.has(id));
+      let ids = Array.from(media==="video"?requested:selected).filter(id=>media!=="video"||included.has(id));
       // Belt and braces: never delete a current keeper, whatever the selection says.
       const ks = new Set(media === "video" ? vClusters.map(keeperOf) : iClusters.map(keeperOfImg));
       ids = ids.filter((id) => !ks.has(id));
+      if(media==="video" && (ids.length!==requested.length||removal.some(x=>x.keep!==keeperOf(x.group)))){
+        setRemoval(null);setErr("Selection changed. Review the group again.");return;
+      }
       if (!ids.length) return;
-      const what = media === "image" ? "image" : "scene";
-      const keepNote = (media === "video" ? keepMode : iKeepMode) === "MANUAL"
-        ? "MANUAL mode: exactly what you ticked will be deleted."
-        : "The KEEP item in each box is preserved.";
-      const list=media==="video"?clusters.flatMap(membersOf).filter(m=>ids.includes(m.scene_id))
-        .map(m=>"#"+m.scene_id+" · "+(m.meta?.path||m.meta?.title||"")).join("\n"):"";
-      if (!window.confirm(`Delete ${ids.length} ${what}(s) AND their files from disk?\n${list}\n${keepNote} This cannot be undone.`)) return;
+      if(media==="image"){setImageReview(ids);return;}
+      setRemoval(null);
       setBusy(true); setErr(null);
       try {
-        const r = media === "image"
-          ? await run("delete_images", { image_ids: ids, delete_file: true })
-          : await run("delete_scenes", { scene_ids: ids, delete_file: true });
+        const r = await run("delete_scenes", {scene_ids:ids,delete_file:true,trash});
         const gone = new Set((r && r.deleted) || []);
         const key = media === "image" ? "image_id" : "scene_id";
         const setC = media === "image" ? setIClusters : setVClusters;
@@ -1138,7 +1247,7 @@
     const afterImgDelete = async (r) => {
       setSelected(new Set()); setKeepers({});
       await loadImage();
-      if (r && r.failed && r.failed.length) setErr(`${r.failed.length} deletion(s) failed (see plugin log).`);
+      if (r && r.failed && r.failed.length) setErr(r.failed.map(f=>"#"+f.image_id+" "+f.error).join(" · "));
     };
     const imgDups = (c) => {
       const k = keeperOfImg(c);
@@ -1150,20 +1259,20 @@
       if (!c) return;
       const ids = imgDups(c);
       if (!ids.length) return;
-      if (!window.confirm(`Delete ${ids.length} duplicate image file(s)? Keeps the one marked KEEP. Cannot be undone.`)) return;
-      setBusy(true); setErr(null);
-      try { const r = await run("delete_images", { image_ids: ids, delete_file: true }); await afterImgDelete(r); }
-      catch (ex) { setErr(ex.message || String(ex)); } finally { setBusy(false); }
+      setImageReview(ids);
     };
     const deleteAllImgDups = async () => {
       if (iKeepMode === "MANUAL") return; // use the selection + Delete bar instead
       const ids = iClusters.flatMap(imgDups);
       if (!ids.length) return;
-      if (!window.confirm(`DELETE ${ids.length} duplicate images and their files from disk?\n` +
-        `This keeps ONE image per group (${iClusters.length} groups). This CANNOT be undone.`)) return;
-      setBusy(true); setErr(null);
-      try { const r = await run("delete_images", { image_ids: ids, delete_file: true }); await afterImgDelete(r); }
-      catch (ex) { setErr(ex.message || String(ex)); } finally { setBusy(false); }
+      setImageReview(ids);
+    };
+    const confirmImages = async () => {
+      const ids=imageReview;
+      setImageReview(null);setBusy(true);setErr(null);
+      try {await afterImgDelete(await run("delete_images",{image_ids:ids,delete_file:true,trash}));}
+      catch(ex){setErr(ex.message||String(ex));}
+      finally{setBusy(false);}
     };
 
     const running = status && status.running;
@@ -1177,11 +1286,22 @@
       const kept=membersOf(c).filter(m=>active.has(m.scene_id));
       return [{...c,parent:kept[0],members:kept.slice(1),edges}];
     });
+    const order = reviewRanks.current;
     const clusters = media === "image" ? iClusters
-      : filterGroups(source,tab,filters,quality,keeperOf);
-    const vTotal = source.reduce((a, c) => a + c.edges.length, 0);
+      : reviewOrder(filterGroups(source,tab,filters,quality,keeperOf),
+          order && order.tab===tab && order.filters===filters && order.keepMode===keepMode ? order.ranks : null);
     const visibleClusters = clusters.slice(0, visibleCount);
 
+    const canEdit=!busy&&!pending&&!videoLocked&&!showPreview;
+    const reviewRows=media==="video"&&!sampleMode?clusters.flatMap(group=>{
+      const keep=keeperOf(group), all=membersOf(group);
+      const kept=all.find(m=>m.scene_id===keep)?.meta;
+      return all.filter(m=>m.scene_id!==keep).map(m=>({group,id:m.scene_id,meta:m.meta,keep,keptName:kept?.title||kept?.path||""}));
+    }):[];
+    const picked=reviewRows.filter(x=>selected.has(x.id));
+    const pickedIds=picked.map(x=>x.id);
+    const removeButton=()=>e(Button,{size:"sm",variant:"danger",disabled:!canEdit||!picked.length,
+      onClick:()=>setRemoval(picked)},"Delete selected ("+picked.length+")");
     const tabBtn = (k, l) => e(Button, { key: k, size: "sm",
       variant: tab === k ? "primary" : "outline-secondary", className: "pdc-tab",
       onClick: () => { setSelected(new Set()); setTab(k); setVisibleCount(CLUSTERS_PAGE_SIZE); } }, l);
@@ -1214,18 +1334,25 @@
         : scan.phase === "error" ? e("span", { className: "pdc-error" }, scan.error)
         : null;
 
+    const filterCount=Object.keys(defaultFilters).filter(k=>filters[k]!==defaultFilters[k]).length;
+    const trashSwitch=()=>e("label",{className:"pdc-bin-pref"+(trash?"":" text-warning")},
+        e("input",{type:"checkbox",checked:trash,disabled:busy||!cfg,onChange:toggleTrash}),
+        trash?"Use temporary trash":"Trash off · permanent deletion");
     return e("div", { className: "pdc-page" },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.0-test.2" : "Partial Duplicate Checker · 0.18.0-test.2"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.0" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, "Test sample · Removal is simulated · Stash metadata is read-only · ",
           e("a",{href:"/partial-duplicates"},"Back to main index")) :
-        e("p", { className: "pdc-sub" },
-          "Cuts/parts/montages and near-duplicate images Stash's built-in checker can't see. ",
-          e("a", { href: NATIVE_ROUTE }, "Built-in checker"))),
-      !sampleMode && e("div", { className: "pdc-media" }, mediaBtn("video", "Videos"), mediaBtn("image", "Images")),
+        e("div",{className:"pdc-media"},mediaBtn("video","Videos"),mediaBtn("image","Images")),
+        e("div",{className:"pdc-tools"},
+          media==="video" && e(Button,{size:"sm",variant:"link",onClick:()=>openHistory()},"History"),
+          !sampleMode && media==="video" && e(Button,{size:"sm",variant:"link",disabled:busy,onClick:()=>mediaList()},"Ignored media"),
+          !sampleMode && e(Button,{size:"sm",variant:trash?"outline-light":"outline-warning",disabled:busy,onClick:()=>trashAction("list")},trash?"Trash":"Trash · off"),
+          !sampleMode && e(Button,{size:"sm",variant:"outline-secondary",disabled:parked,onClick:()=>setShowSettings(v=>!v)}, "Settings"),
+          !sampleMode && e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setShowHelp(v=>!v)},showHelp?"Hide help":"Help"))),
       e("div", { className: "pdc-toolbar" },
-        !sampleMode && e(Button, { variant: "primary", disabled: running, onClick: startScan },
-          paused ? "Paused" : running ? "Scanning..." : media === "image" ? "Scan images" : "Scan videos"),
+        !sampleMode && !running && e(Button, { variant: "primary", size:"sm", onClick: startScan },
+          media === "image" ? "Scan images" : "Scan videos"),
         media === "video" && !running && e(Button,{disabled:pending||busy,onClick:()=>control("reconfirm")},"Confirm only"),
         media === "video" && !running && scan.reconfirm && ["interrupted","error"].includes(scan.phase) &&
           e(Button,{disabled:pending,onClick:()=>control("reconfirm",{resume:true})},"Resume checkpoint"),
@@ -1240,20 +1367,40 @@
           "Cancel scan") : null,
         (status && !parked && status.running && status.worker_alive === false)
           ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, "Reset stuck scan") : null,
-        !sampleMode && e(Button, { size: "sm", variant: showSettings ? "secondary" : "outline-secondary", className: "pdc-help-btn",
-          disabled:parked, onClick: () => setShowSettings((v) => !v) }, e(Icon, { icon: FA.faCog || FA.faGear }), " Settings"),
-        !sampleMode && e(Button, { size: "sm", variant: showHelp ? "info" : "outline-info",
-          onClick: () => setShowHelp((v) => !v) }, showHelp ? "Hide help" : "Help")),
+        parked && e("small",null,selected.size?"Clear or review your selection to resume.":"Checkpoint saved")),
       running && scan.decode && e(DecodeProgress,{data:scan.decode}),
       simulate && e(SampleRemoval,{ids:simulate,groups:vClusters,quality,close:()=>setSimulate(null),simulate:()=>{
         setHidden(new Set([...hidden,...simulate]));setSimulate(null);setSelected(new Set());setVKeepers({});
       }}),
+      bin && e(ReviewDialog,{title:"Temporary trash · "+bin.items.length+" files",close:()=>setBin(null)},
+        trashSwitch(),
+        running && !parked && e("p",null,"Restore and empty are available when the scan finishes or saves a checkpoint."),
+        e("p",null,bin.items.length?"Restore puts the file back at its original path. Rescan in Stash to import it again. Original metadata is not restored.":"Trash is empty."),
+        bin.items.map(x=>e("div",{className:"pdc-event",key:x.key},
+          e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,x.kind+" #"+x.id+" · "+bytes(x.size)+" · "+new Date(x.at*1000).toLocaleString()),
+            e("div",null,x.path),!x.ready&&e("span",{className:"text-warning"},"Unconfirmed file · check before restoring")),
+          e(Button,{size:"sm",disabled:busy||videoLocked,onClick:()=>trashAction("restore",x.key)},"Restore file"))),
+        !!bin.items.length && e("div",{className:"pdc-confirm pdc-vhead"},
+          e("strong",null,bytes(bin.items.reduce((n,x)=>n+x.size,0))+" · Permanently delete all files listed above?"),
+          e(Button,{variant:"danger",disabled:busy||videoLocked||bin.items.some(x=>!x.ready),onClick:()=>trashAction("empty")},"Empty trash ("+bin.items.length+")"))),
+      imageReview && e(ReviewDialog,{title:trash?"Move images to trash":"Permanent deletion",close:()=>setImageReview(null)},
+        e("p",null,trash?"Files can be restored. Stash records and metadata will be removed.":"These images and files will be permanently deleted."),
+        e("p",null,imageReview.map(id=>"#"+id).join(", ")),
+        e(Button,{variant:"danger",disabled:busy,onClick:confirmImages},(trash?"Move to trash (":"Delete permanently (")+imageReview.length+")")),
+      removal && e(RemovalReview,{trash,rows:removal,quality,client,locked:!canEdit,close:()=>setRemoval(null),submit:deleteSelected}),
+      blacklist && e(ReviewDialog,{title:"Ignored media ("+blacklist.length+")",close:()=>setBlacklist(null)},
+        e("p",null,"Hidden from all matches until restored. Files remain in Stash."),
+        !blacklist.length && e("p",null,"No ignored videos."),
+        blacklist.map(x=>e("div",{className:"pdc-event",key:x.scene_id},
+          e("div",{style:{overflowWrap:"anywhere"}},"#"+x.scene_id+" · "+(x.title||x.path||""),e("small",null," ",x.path)),
+          e(Button,{size:"sm",disabled:!canEdit,onClick:()=>mediaList("restore",[x.scene_id])},"Restore")))),
       history && e(HistoryDialog,{data:history,close:()=>setHistory(null),busy,locked:videoLocked,next:openHistory,restore:(a,b)=>decide("restore",a,b)}),
       merge && e(MergeDialog,{plan:merge,close:()=>setMerge(null),apply:applyMerge,busy,error:mergeError,blocked:sampleMode||running}),
       showPreview && e('p',{role:'status'},'Provisional matches · comparison only. Final groups may change.'),
       showHelp ? e("div", { className: "pdc-help" },
         e("div", { className: "pdc-help-head" }, e("strong", null, "Help"),
           e(Button, { size: "sm", variant: "outline-secondary", onClick: () => setShowHelp(false) }, "Close")),
+        e("p",null,"J / K · Navigate groups   ·   C · Compare   ·   1–9 · Keep   ·   ",e("a",{href:NATIVE_ROUTE},"Built-in checker")),
         renderHelp()) : null,
       showSettings ? (() => {
         const groups = [];
@@ -1269,6 +1416,9 @@
                 onClick: saveSettings }, "Save"),
               e(Button, { size: "sm", variant: "outline-warning", onClick: resetSettings }, "Reset defaults"),
               e(Button, { size: "sm", variant: "outline-secondary", onClick: () => setShowSettings(false) }, "Close"))),
+          e("section", { className: "pdc-set-sec" },
+            e("h4", null, "File removal"),
+            trashSwitch()),
           e("section", { className: "pdc-set-sec" },
             e("h4", null, "Navbar (this browser)"),
             e("div", { className: "pdc-set-grid" },
@@ -1302,8 +1452,6 @@
             e("a", { href: "/settings?tab=plugins" }, "Settings > Plugins"),
             "; gallery dry-run / skip toggles live in the Images toolbar."));
       })() : null,
-      parked && media==="video" && e("div",{className:"pdc-note"},
-        sampleMode ? "Checkpoint saved · Removal is simulated. Ignored pairs are saved in the sample only." : "Checkpoint saved · Ignore a match to hide a pair without deleting files. Select + Delete permanently removes the selected videos from disk. Resume skips removed scenes and ignored pairs."),
       scan.omitted>0 && e("p",null,scan.omitted+" pairs skipped after review or library changes."),
       scan.external_pause && running && e("p",{className:"pdc-note"},
         "This worker was suspended on the host. Its progress is saved. Stash queue controls do not apply."),
@@ -1317,28 +1465,25 @@
         e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setErr(null)},"Dismiss")) : null,
       media === "video"
         ? e(React.Fragment, null,
-            e("div",{className:"pdc-options"},
-              ["grid","list","compact"].map(mode=>e(Button,{key:mode,size:"sm","aria-pressed":layout===mode,
-                variant:layout===mode?"primary":"outline-secondary",onClick:()=>setLayout(mode)},mode[0].toUpperCase()+mode.slice(1))),
-              e("small",null,"J / K group · C compare · 1–9 keep"),
+            e("div",{className:"pdc-results"},
+              e("div",{className:"pdc-tabs"},tabBtn("ALL","All ("+source.length+")"),
+                tabBtn("DUPLICATE","Duplicate"),tabBtn("PART","Part"),tabBtn("CUT","Cut/Montage")),
+              e("div",{className:"pdc-options"},
+                e(Button,{size:"sm",variant:filterCount?"primary":"outline-secondary","aria-expanded":showFilters,
+                  onClick:()=>setShowFilters(x=>!x)}, "Filters"+(filterCount?" ("+filterCount+")":"")),
+                e("label",null,"View",e("select",{"aria-label":"View",value:layout,onChange:ev=>setLayout(ev.target.value)},
+                  ["grid","list","compact"].map(mode=>e("option",{key:mode,value:mode},mode[0].toUpperCase()+mode.slice(1))))))),
+            showFilters && e(ReviewFilters,{filters,update:updateFilters,total:source.length,count:clusters.length,manual:keepMode==="MANUAL"}),
+            e("div", { className: "pdc-keepbar pdc-review-tools" },
+              e("strong",null,clusters.length+(clusters.length===1?" group":" groups")),
+              e("label",null,"Keep",e("select",{"aria-label":"Keep",value:keepMode,onChange:ev=>switchKeepMode(ev.target.value)},
+                KEEP_MODES.map(m=>e("option",{key:m.key,value:m.key},m.label)))),
+              keepMode==="MANUAL" && e("small",{className:"text-warning"},"Manual selection · no protected copy"),
               sampleMode && e("small",null,"Select a video to simulate removal. Ignore a match hides only the link."),
-              !!hidden.size && e(Button,{size:"sm",onClick:()=>{setHidden(new Set());setSelected(new Set());setVKeepers({});}},"Undo simulation ("+hidden.size+")")),
-            e(ReviewFilters,{filters,update:updateFilters,total:source.length,count:clusters.length,manual:keepMode==="MANUAL",history:()=>openHistory()}),
-            e("div", { className: "pdc-tabs" }, tabBtn("ALL", `All (${vTotal})`),
-              tabBtn("DUPLICATE", "Duplicate"), tabBtn("PART", "Part"), tabBtn("CUT", "Cut/Montage")),
-            e("div", { className: "pdc-keepbar" },
-              e("span", { className: "pdc-keeplbl" }, "Keep:"),
-              KEEP_MODES.map((m) => e(Button, { key: m.key, size: "sm",
-                variant: keepMode === m.key ? "success" : "outline-secondary",
-                className: "pdc-tab", onClick: () => switchKeepMode(m.key) }, m.label)),
-              e("span", { className: "pdc-keephint" },
-                keepMode === "MANUAL" ? "free selection: tick anything in every group, the longest included"
-                : keepMode === "LONGEST" ? "keeps the longest video of each group"
-                : keepMode === "BEST" ? "keeps the highest quality file of each group (resolution, then bitrate)"
-                : `keeps the ${keepMode === "NEWEST" ? "most recently" : "earliest"} added file of each group (created date)`),
-              !running && keepMode !== "MANUAL" ? (() => {
+              !!hidden.size && e(Button,{size:"sm",onClick:()=>{setHidden(new Set());setSelected(new Set());setVKeepers({});}},"Undo simulation ("+hidden.size+")"),
+              canEdit && keepMode !== "MANUAL" ? (() => {
                 const n = clusters.reduce((a, c) => a + dupIdsOf(c).length, 0);
-                return n > 0 ? e(Button, { size: "sm", variant: "outline-danger", className: "pdc-selall",
+                return n > 0 ? e(Button, { size: "sm", variant: "outline-secondary", className: "pdc-selall",
                   onClick: () => selectAllDups(clusters),
                   title: "tick every non-kept file of every group, following the keep mode" },
                   `Select all duplicates (${n})`) : null;
@@ -1385,6 +1530,11 @@
               iKeepMode !== "MANUAL" ? (() => { const n = iClusters.reduce((a, c) => a + imgDups(c).length, 0);
                 return n > 0 ? e(Button, { variant: "danger", size: "sm", disabled: busy, onClick: deleteAllImgDups },
                   `Delete all duplicates (${n})`) : null; })() : null)),
+      media==="video" && !sampleMode ? (picked.length>0 && !showPreview && e("div",{className:"pdc-delbar pdc-floating"},
+        e("strong",null,picked.length+" selected · "+estimate(pickedIds,quality)),
+        e(Button,{size:"sm",variant:"outline-light",onClick:()=>setSelected(new Set())},"Clear"),
+        e(Button,{size:"sm",variant:"outline-warning",disabled:!canEdit,onClick:()=>mediaList("block",pickedIds)},"Ignore selected"),
+        removeButton())) :
       !showPreview && selected.size > 0
         ? e("div", { className: "pdc-delbar" },
             e("span", null, `${selected.size} selected`, media==='video'?' · '+estimate([...selected].filter(id=>!vClusters.some(c=>keeperOf(c)===id)),quality):null),
@@ -1394,7 +1544,7 @@
               if(ids.length)setSimulate(ids);
             }},"Preview removal") :
             e(Button, { variant: "danger", size: "sm", disabled: sampleMode || busy || pending || (videoLocked && media==='video'), onClick: deleteSelected },
-              busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s) from disk`),
+              busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s) `),
             e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, "Clear"))
         : null,
       clusters.length === 0
@@ -1410,6 +1560,7 @@
                 : visibleClusters.map((c) => e(VideoCard, { key: c.parent.scene_id, cluster: c,
                     keeperId: keeperOf(c), keepLabel: keepLabelFor(c), dates, quality, selected,
                     manual: keepMode === "MANUAL", busy, locked: videoLocked||busy||pending,
+                    onLocalIgnore:ignoreInGroup,onBlock:ids=>mediaList("block",ids),onRemove:ids=>setRemoval(reviewRows.filter(x=>ids.includes(x.id))),
                     onToggle: toggle, onAll: selAll, onSetKeeper: setVKeeper, onIgnore:(a,b)=>decide("ignore",a,b), onTransfer: transferMeta }))),
             clusters.length > visibleCount
               ? e("div", { className: "pdc-loadmore" },
@@ -1448,5 +1599,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.18.0-test.2)`);
+  console.log(`${LOG} plugin loaded (v0.18.0)`);
 })();

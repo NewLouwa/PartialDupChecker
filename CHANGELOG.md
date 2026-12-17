@@ -3,6 +3,12 @@
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.18.0] - 2026-12-16
+
+- Review video deletions by file, group or selection, including paths, estimated space, protected copies and metadata differences.
+- Ignore a video across groups by Stash scene ID and restore it from Ignored media. Keep pair exclusions separate.
+- Enable the selection toolbar while confirmation is parked.
+
 ## [0.18.0-test.2] - Test only
 
 - Allow checkpoint review while keeping test removal simulated.

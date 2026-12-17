@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.18.0-test.2"
+VERSION = "0.18.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -152,6 +152,9 @@ def _stash_cookies(server_connection):
 # SQLite index / state
 # --------------------------------------------------------------------------- #
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS ignored_media (
+    scene_id INTEGER PRIMARY KEY, title TEXT, path TEXT, at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ignored_pairs (
     lo INTEGER NOT NULL, hi INTEGER NOT NULL, PRIMARY KEY(lo,hi)
 );
@@ -347,6 +350,8 @@ def _get_config(conn):
     if isinstance(saved, dict):
         cfg.update(saved)
     cfg.update(_native_settings())
+    # UI preferences must never invalidate a paused confirmation checkpoint.
+    cfg.pop("temporary_trash", None)
     return cfg
 
 
@@ -1133,7 +1138,9 @@ def _clusters(conn, rows=None):
         rows = [dict(r) for r in conn.execute(
             "SELECT level, scene_a, scene_b, confidence, coverage_b, runs_json FROM groups")]
     ignored = set(map(tuple, conn.execute("SELECT lo,hi FROM ignored_pairs")))
-    rows = [r for r in rows if tuple(sorted((r["scene_a"],r["scene_b"]))) not in ignored]
+    blocked = {r[0] for r in conn.execute("SELECT scene_id FROM ignored_media")}
+    rows = [r for r in rows if r["scene_a"] not in blocked and r["scene_b"] not in blocked
+            and tuple(sorted((r["scene_a"],r["scene_b"]))) not in ignored]
     if not rows:
         return []
 
@@ -1491,10 +1498,16 @@ def action_check(args):
     }
 
 
+def _ui_settings(conn):
+    cfg = _get_config(conn)
+    cfg["temporary_trash"] = (_meta_get(conn, "config", {}) or {}).get("temporary_trash", True) is not False
+    return cfg
+
+
 def action_get_config(args):
     conn = _connect()
     try:
-        return _get_config(conn)
+        return _ui_settings(conn)
     finally:
         conn.close()
 
@@ -1504,7 +1517,7 @@ def action_reset_config(args):
     conn = _connect()
     try:
         _meta_set(conn, "config", {})
-        return _get_config(conn)
+        return _ui_settings(conn)
     finally:
         conn.close()
 
@@ -1514,9 +1527,11 @@ def action_set_config(args):
     updates = args.get("config") or {}
     if not isinstance(updates, dict):
         raise PdcError("config must be an object")
-    unknown = set(updates) - set(DEFAULT_CONFIG)
+    unknown = set(updates) - set(DEFAULT_CONFIG) - {"temporary_trash"}
     if unknown:
         raise PdcError(f"unknown config keys: {sorted(unknown)}")
+    if "temporary_trash" in updates and type(updates["temporary_trash"]) is not bool:
+        raise PdcError("Expected a boolean for temporary_trash")
     budget = updates.get("max_deep_seconds", 0)
     if type(budget) is not int or budget < 0:
         raise PdcError("max_deep_seconds must be a non-negative integer")
@@ -1535,7 +1550,7 @@ def action_set_config(args):
         saved = _meta_get(conn, "config", {}) or {}
         saved.update(updates)
         _meta_set(conn, "config", saved)
-        return _get_config(conn)
+        return _ui_settings(conn)
     finally:
         conn.close()
 
@@ -1764,7 +1779,8 @@ def action_results(args):
     offset = int(args.get("offset") or 0)
     conn = _connect()
     try:
-        where, params = ("WHERE NOT EXISTS (SELECT 1 FROM ignored_pairs "
+        where, params = ("WHERE NOT EXISTS (SELECT 1 FROM ignored_media WHERE scene_id IN (scene_a,scene_b)) "
+                         "AND NOT EXISTS (SELECT 1 FROM ignored_pairs "
                          "WHERE lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))"), []
         if level:
             where += " AND level = ?"
@@ -1801,13 +1817,51 @@ def _decision(db, kind, a, b=None, fields=()):
                (kind, a, b, json.dumps(list(fields)), time.time()))
 
 
+def action_media_list(args):
+    """Persist scene exclusions independently of scan results and pair decisions."""
+    db = _connect()
+    try:
+        op = args.get("kind", "list")
+        if op != "list":
+            ids = args.get("scene_ids")
+            if op not in ("block", "restore") or not isinstance(ids, list) or not ids or any(
+                    type(x) is not int or x <= 0 for x in ids):
+                raise PdcError("Invalid media selection")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                st = _meta_get(db, "scan_status", {})
+                if st.get("running") and not st.get("parked"):
+                    raise PdcError("Wait for the scan to pause")
+                for sid in dict.fromkeys(ids):
+                    if op == "block":
+                        row = db.execute("SELECT scene_id,title,path FROM scenes WHERE scene_id=?", (sid,)).fetchone()
+                        if not row:
+                            raise PdcError("Scene no longer indexed")
+                        changed = db.execute("INSERT OR IGNORE INTO ignored_media VALUES(?,?,?,?)",
+                                             (*row, time.time()))
+                    else:
+                        changed = db.execute("DELETE FROM ignored_media WHERE scene_id=?", (sid,))
+                    if changed.rowcount:
+                        _decision(db, "ignore_media" if op == "block" else "restore_media", sid)
+        return {"items": [dict(r) for r in db.execute("SELECT * FROM ignored_media ORDER BY at DESC")]}
+    finally:
+        db.close()
+
+
 def action_review(args):
     """Only explicit direct matches can be dismissed. Keep the underlying graph."""
     kind = args.get("kind")
     a, b = args.get("a"), args.get("b")
-    if type(a) is not int or type(b) is not int or min(a, b) <= 0 or a == b:
-        raise PdcError("Expected two distinct scene IDs")
-    lo, hi = sorted((a, b))
+    if kind == "ignore_in_group":
+        peers = args.get("peers")
+        if (type(a) is not int or a <= 0 or not isinstance(peers, list) or not peers
+                or any(type(x) is not int or x <= 0 or x == a for x in peers)
+                or len(set(peers)) != len(peers)):
+            raise PdcError("Invalid group selection")
+    else:
+        if type(a) is not int or type(b) is not int or min(a, b) <= 0 or a == b:
+            raise PdcError("Expected two distinct scene IDs")
+        lo, hi = sorted((a, b))
     db = _connect()
     try:
         with db:
@@ -1815,6 +1869,21 @@ def action_review(args):
             st = _meta_get(db,"scan_status",{})
             if st.get("running") and not st.get("parked"):
                 raise PdcError("Wait until the confirmation is paused")
+            if kind == "ignore_in_group":
+                # The UI must have confirmed exactly the currently visible neighbours.
+                active = {r[0] for r in db.execute("""
+                    SELECT CASE WHEN scene_a=? THEN scene_b ELSE scene_a END
+                    FROM groups WHERE (scene_a=? OR scene_b=?)
+                    AND NOT EXISTS (SELECT 1 FROM ignored_media WHERE scene_id IN (scene_a,scene_b))
+                    AND NOT EXISTS (SELECT 1 FROM ignored_pairs
+                                    WHERE lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))
+                """, (a, a, a))}
+                if active != set(peers):
+                    raise PdcError("Matches changed. Refresh the list and try again.")
+                for peer in peers:
+                    db.execute("INSERT INTO ignored_pairs VALUES(?,?)", sorted((a, peer)))
+                    _decision(db, "ignore", a, peer)
+                return {"changed": True, "count": len(peers)}
             if kind == "restore":
                 changed = db.execute("DELETE FROM ignored_pairs WHERE lo=? AND hi=?", (lo, hi))
                 if not changed.rowcount:
@@ -1935,6 +2004,169 @@ def action_clusters(args):
         conn.close()
 
 
+def _trash_mode(conn, args):
+    enabled = (_meta_get(conn, "config", {}) or {}).get("temporary_trash", True) is not False
+    if args.get("trash", True) is not enabled:
+        raise PdcError("Trash setting changed. Refresh and review again.")
+    return enabled
+
+
+def _bin_dir():
+    # Independent of the disposable scan tables. Never accept paths from the UI.
+    from pathlib import Path
+    folder = Path(_db_path() + ".trash")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink():
+        raise PdcError("Unsafe trash folder")
+    return folder
+
+
+def _file_identity(path):
+    import stat
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or path.resolve() != path:
+        raise PdcError("Only regular files are supported")
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _restore_payload(item, payload):
+    from pathlib import Path
+    target = Path(item["path"])
+    if target.resolve() != target or os.path.lexists(target):
+        raise PdcError("Original path unavailable or already occupied")
+    if _file_identity(payload) != item["identity"]:
+        raise PdcError("Trash file changed")
+    # Exclusive creation. Never overwrite another file during recovery.
+    if os.name == "nt":
+        os.rename(payload, target)
+    else:
+        try:
+            os.link(payload, target)
+        except FileExistsError:
+            raise
+        except OSError:
+            # Shares without hard links: keep the payload until a full exclusive
+            # copy is durable. Never replace a file created by another process.
+            import shutil
+            with payload.open("rb") as src, target.open("xb") as out:
+                shutil.copyfileobj(src, out, 1024*1024)
+                out.flush()
+                os.fsync(out.fileno())
+            if target.stat().st_size != item["size"]:
+                raise PdcError("Incomplete copy. Original remains in trash.")
+        payload.unlink()
+
+
+def _stage_media(kind, sid, expected=None):
+    import uuid
+    from pathlib import Path
+    video = kind == "scene"
+    field = "findScene" if video else "findImage"
+    details = "files{path size}" if video else "visual_files{... on ImageFile{path size}}"
+    data = _gql_data(_SERVER_CONNECTION,
+        "query($id:ID!){configuration{general{stashes{path}}} "+field+"(id:$id){"+details+"}}",
+        {"id": str(sid)})
+    files = (data.get(field) or {}).get("files" if video else "visual_files") or []
+    if len(files) != 1 or not files[0].get("path"):
+        raise PdcError("Trash requires one standalone media file")
+    src = Path(files[0]["path"])
+    if not src.is_absolute() or (video and str(src) != expected):
+        raise PdcError("File changed. Refresh the index.")
+    identity = _file_identity(src)
+    if int(files[0]["size"]) != identity[0]:
+        raise PdcError("File size changed. Refresh Stash.")
+    roots = [Path(s["path"]).resolve() for s in data["configuration"]["general"]["stashes"]]
+    roots = [r for r in roots if r in src.parents and r.stat().st_dev == src.stat().st_dev]
+    if not roots or ".dupchecker-trash" in src.parts:
+        raise PdcError("No safe trash location on this volume")
+    folder = min(roots, key=lambda r:len(r.parts)) / ".dupchecker-trash"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.resolve() != folder:
+        raise PdcError("Unsafe trash path")
+    key = uuid.uuid4().hex
+    payload = folder / (key + ".pdc-trash")
+    record = _bin_dir() / (key + ".json")
+    item = dict(key=key, path=str(src), stored=str(payload), identity=identity,
+                kind=kind, id=sid, at=time.time(), size=identity[0])
+    with record.open("x") as f:
+        json.dump(item, f)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        if os.path.lexists(payload):
+            raise PdcError("Trash destination already exists")
+        os.rename(src, payload)
+    except Exception:
+        record.unlink()
+        raise
+    return item, record, payload
+
+
+def _destroy_with_trash(kind, sid, expected, destroy):
+    item, record, payload = _stage_media(kind, sid, expected)
+    try:
+        if _file_identity(payload) != item["identity"]:
+            raise PdcError("Moved file could not be verified")
+        destroy()
+    except Exception:
+        _restore_payload(item, payload)
+        record.unlink()
+        raise
+    # Only successfully detached files are eligible for permanent removal.
+    record.rename(record.with_suffix(".ready"))
+
+
+def _trash_snapshot():
+    import hashlib
+    from pathlib import Path
+    entries = []
+    for record in _bin_dir().iterdir():
+        if record.suffix not in (".json", ".ready") or record.is_symlink():
+            continue
+        item = json.loads(record.read_text())
+        payload = Path(item["stored"])
+        if (record.stem != item["key"] or payload.name != record.stem+".pdc-trash"
+                or payload.parent.name != ".dupchecker-trash"):
+            raise PdcError("Invalid trash record")
+        item["ready"] = record.suffix == ".ready" and _file_identity(payload) == item["identity"]
+        entries.append((item, record, payload))
+    entries.sort(key=lambda x:x[0]["at"], reverse=True)
+    items = [x[0] for x in entries]
+    token = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()
+    return entries, {"items": items, "token": token}
+
+
+def action_trash(args):
+    conn = _connect()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            entries, snapshot = _trash_snapshot()
+            op = args.get("kind", "list")
+            if op == "list":
+                return snapshot
+            if op not in ("restore","empty") or not entries or snapshot["token"] != args.get("token"):
+                raise PdcError("Trash changed. Review its contents again.")
+            state = _meta_get(conn,"scan_status",{})
+            if state.get("running") and not state.get("parked"):
+                raise PdcError("Wait for the scan to finish.")
+            if op == "empty" and not all(item["ready"] for item,_,_ in entries):
+                raise PdcError("Unconfirmed file in trash. Restore it first.")
+            for item, record, payload in entries:
+                if op == "restore":
+                    if item["key"] != args.get("key"):
+                        continue
+                    _restore_payload(item, payload)
+                else:
+                    if _file_identity(payload) != item["identity"]:
+                        raise PdcError("Trash file changed")
+                    payload.unlink()
+                record.unlink()
+            return _trash_snapshot()[1]
+    finally:
+        conn.close()
+
+
 def action_delete_scenes(args):
     """Serialize each explicit deletion with Resume, and require a positive response."""
     ids = args.get("scene_ids")
@@ -1953,10 +2185,13 @@ def action_delete_scenes(args):
                     st = _meta_get(conn,"scan_status",{})
                     if st.get("running") and not st.get("parked"):
                         raise PdcError("Wait for the confirmation to save its pause before deleting.")
+                    if conn.execute("SELECT 1 FROM ignored_media WHERE scene_id=?", (sid,)).fetchone():
+                        raise PdcError("Ignored media cannot be deleted")
                     if st.get("parked"):
                         if not os.path.isfile(_db_path()+".reconfirm.sqlite"):
                             raise PdcError("Missing confirmation checkpoint")
                         if not conn.execute("SELECT 1 FROM groups WHERE (scene_a=? OR scene_b=?) "
+                                "AND NOT EXISTS (SELECT 1 FROM ignored_media WHERE scene_id IN (scene_a,scene_b)) "
                                 "AND NOT EXISTS (SELECT 1 FROM ignored_pairs WHERE "
                                 "lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))", (sid,sid)).fetchone():
                             raise PdcError("Scene is no longer in the review list")
@@ -1972,12 +2207,23 @@ def action_delete_scenes(args):
                         key = _file_hash(dict(f,oshash=fp.get("oshash"),phash=fp.get("phash")))
                         if not (indexed["file_hash"] or "").startswith(key+"|"):
                             raise PdcError("File fingerprint changed. Refresh the index.")
-                    result = _gql_data(_SERVER_CONNECTION,
-                        "mutation($i:SceneDestroyInput!){sceneDestroy(input:$i)}",
-                        {"i":{"id":str(sid),"delete_file":delete_file,"delete_generated":True}})
-                    if result.get("sceneDestroy") is not True:
-                        raise PdcError("Stash did not confirm deletion")
-                    _decision(conn,"delete_file" if delete_file else "remove_scene",sid)
+                    trash = delete_file and _trash_mode(conn, args)
+
+                    def destroy():
+                        result = _gql_data(_SERVER_CONNECTION,
+                            "mutation($i:SceneDestroyInput!){sceneDestroy(input:$i)}",
+                            {"i":{"id":str(sid),"delete_file":delete_file and not trash,"delete_generated":True}})
+                        if result.get("sceneDestroy") is not True:
+                            raise PdcError("Stash did not confirm deletion")
+
+                    if trash:
+                        row = conn.execute("SELECT path FROM scenes WHERE scene_id=?", (sid,)).fetchone()
+                        if not row:
+                            raise PdcError("Scene no longer indexed")
+                        _destroy_with_trash("scene", sid, row[0], destroy)
+                    else:
+                        destroy()
+                    _decision(conn,"trash_file" if trash else "delete_file" if delete_file else "remove_scene",sid)
                     for table in ("scenes","segments","hash_bands"):
                         conn.execute(f"DELETE FROM {table} WHERE scene_id=?", (sid,))
                     conn.execute("DELETE FROM groups WHERE scene_a=? OR scene_b=?", (sid,sid))
@@ -2054,15 +2300,36 @@ def action_delete_images(args):
         raise PdcError("no server_connection (run inside Stash)")
     sc = _SERVER_CONNECTION
 
-    def _destroy(batch):
-        _gql_data(
+    if any(type(x) is not int or x <= 0 for x in ids):
+        raise PdcError("Invalid image IDs")
+    def _destroy(batch, remove=delete_file):
+        result = _gql_data(
             sc,
             "mutation($i:ImagesDestroyInput!){imagesDestroy(input:$i)}",
-            {"i": {"ids": [str(x) for x in batch], "delete_file": delete_file,
+            {"i": {"ids": [str(x) for x in batch], "delete_file": remove,
                    "delete_generated": True}},
         )
 
+        if result.get("imagesDestroy") is not True:
+            raise PdcError("Stash did not confirm deletion")
+
     deleted, failed = [], []
+    if delete_file:
+        conn = _connect()
+        try:
+            if _trash_mode(conn, args):
+                for sid in dict.fromkeys(ids):
+                    try:
+                        with conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            _trash_mode(conn, args)
+                            _destroy_with_trash("image",sid,None,lambda: _destroy([sid],False))
+                        deleted.append(sid)
+                    except Exception as exc:
+                        failed.append({"image_id":sid,"error":str(exc)})
+                ids = []
+        finally:
+            conn.close()
     chunk = 100
     for i in range(0, len(ids), chunk):
         batch = ids[i:i + chunk]
@@ -2503,6 +2770,7 @@ def action_transfer_metadata(args):
 
 
 ACTIONS = {
+    "trash": action_trash,
     "check": action_check,
     "task_scan": action_task_scan,
     "task_scan_images": action_task_scan_images,
@@ -2514,6 +2782,7 @@ ACTIONS = {
     "reconfirm": action_reconfirm,
     "scan_status": action_scan_status,
     "results": action_results,
+    "media_list": action_media_list,
     "review": action_review,
     "history": action_history,
     "preview_merge": action_preview_merge,

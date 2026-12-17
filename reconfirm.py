@@ -96,8 +96,9 @@ def reconfirm(db, active, checkpoint, owned=False):
                     cp.execute("INSERT INTO job VALUES(?,?)", (token, json.dumps(pairs)))
                     save_inputs(cp,cfg,scenes,pairs)
             ignored = set(map(tuple, db.execute("SELECT lo,hi FROM ignored_pairs")))
+            blocked = {r[0] for r in db.execute("SELECT scene_id FROM ignored_media")}
             def skipped(a,b):
-                return a not in valid or b not in valid or tuple(sorted((a,b))) in ignored
+                return a in blocked or b in blocked or a not in valid or b not in valid or tuple(sorted((a,b))) in ignored
 
             done = cp.execute("SELECT count(*) FROM result").fetchone()[0]
             status(phase="confirming", confirm_total=len(pairs), confirmed=done,
@@ -136,7 +137,7 @@ def reconfirm(db, active, checkpoint, owned=False):
                                "OR (scene_a=? AND scene_b=?)", (a, b, b, a))
                     if res:
                         p._persist_group(db, a, b, res)
-            count = db.execute("SELECT count(*) FROM groups WHERE NOT EXISTS (SELECT 1 FROM ignored_pairs WHERE lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))").fetchone()[0]
+            count = db.execute("SELECT count(*) FROM groups WHERE NOT EXISTS (SELECT 1 FROM ignored_media WHERE scene_id IN (scene_a,scene_b)) AND NOT EXISTS (SELECT 1 FROM ignored_pairs WHERE lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))").fetchone()[0]
             status(phase="done", running=False, finished_at=time.time(), groups=count)
             return {"processed": len(pairs), "failed": failed, "groups": count}
         except p.ConfirmationParked:

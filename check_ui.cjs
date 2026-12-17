@@ -29,6 +29,26 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  const client={query:async()=>({data:{findScenes:{scenes:[1,2,3].map(id=>({id,files:[{id,width:id===1?1920:1280,height:id===1?1080:720,size:1073741824}]}))}}}),
  mutate:async({variables:{args}})=>{
  window.actions.push(args.action);
+ if(location.pathname==="/position"){
+   if(args.action==="review"||args.action==="media_list")window.decision=args;
+   if(args.action==="clusters"){
+     const rest=Array.from({length:26},(_,i)=>({parent:{scene_id:10+i*2},members:[{scene_id:11+i*2}],edges:[{a:10+i*2,b:11+i*2,level:"CUT"}]}));
+     group.edges.push({a:2,b:3,level:"CUT"});
+     const pair={...group,members:group.members.slice(0,1),edges:group.edges.slice(0,1)};
+     return {data:{runPluginOperation:{clusters:window.decision?[...rest,pair]:[group,...rest]}}};
+   }
+ }
+ if(args.action==="media_list"){
+   if(args.kind==="block")window.blocked=args.scene_ids;
+   if(args.kind==="restore")window.blocked=[];
+   return {data:{runPluginOperation:{items:(window.blocked||[]).map(scene_id=>({scene_id,title:"Blocked"}))}}};
+ }
+ if(args.action==="delete_scenes"){window.removed=args.scene_ids;window.usedTrash=args.trash;return {data:{runPluginOperation:{deleted:args.scene_ids}}};}
+ if(args.action==="set_config")return {data:{runPluginOperation:args.config}};
+ if(args.action==="trash"){
+   if(args.kind==="empty")window.emptyToken=args.token;
+   return {data:{runPluginOperation:{items:args.kind==="list"?[{id:3,kind:"scene",key:"one",path:"example.mp4",size:123,at:1,ready:true}]:[],token:"snapshot"}}};
+ }
  if(args.action==="review" && args.kind!=="keep") ignored=args.kind==="ignore";
  if(args.action==="history")return {data:{runPluginOperation:{events:[],ignored:ignored?[[1,2]]:[]}}};
  if(args.action==="preview_merge")return {data:{runPluginOperation:{a:2,b:1,token:"test",changes:[{field:"title",before:"Long",after:"Short"}]}}};
@@ -46,6 +66,45 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await page.locator(".pdc-tile").first().waitFor();
  assert.equal(await page.locator(".pdc-tile").count(),3);
  assert.equal(await page.locator(".is-keep").count(),1);
+ assert.equal(await page.getByRole("button",{name:"Delete selected (0)"}).count(),0);
+ assert.equal(await page.locator(".pdc-filters").count(),0);
+ assert(await page.locator(".is-keep").getByText("Delete file").isDisabled());
+ await page.locator(".pdc-tile").nth(1).getByText("Delete file").click();
+ assert.equal(await page.locator(".pdc-removal").count(),1);
+ await click("Close");
+ await click("Delete 2 duplicates");
+ await page.getByLabel("Delete #2").uncheck();
+ await click("Move to trash (1)");
+ await page.waitForFunction(()=>window.removed);
+ assert.deepEqual(await page.evaluate(()=>window.removed),[3]);
+ assert(await page.evaluate(()=>window.usedTrash));
+ await click("Trash");
+ await page.getByText("example.mp4").waitFor();
+ await click("Empty trash (1)");
+ await page.getByText("Trash is empty.").waitFor();
+ assert.equal(await page.evaluate(()=>window.emptyToken),"snapshot");
+ await click("Close");
+ await click("Trash");
+ await page.getByLabel("Use temporary trash").uncheck();
+ await click("Close");
+ await page.locator(".pdc-tile").nth(1).getByText("Delete file").click();
+ await page.getByText("Delete permanently (1)").waitFor();
+ await click("Close");
+ await click("Trash · off");
+ await page.getByLabel("Trash off").check();
+ await click("Close");
+ await page.locator(".pdc-tile").nth(1).getByText("Select").click();
+ await click("Delete selected (1)");
+ await click("Close");
+ await click("Clear");
+ assert.equal(await page.getByText("Ignore permanently",{exact:true}).count(),0);
+ await page.locator(".pdc-tile").nth(1).getByText("Select").click();
+ page.once("dialog",dialog=>dialog.accept());
+ await click("Ignore selected");
+ await click("Ignored media");
+ await page.getByText("Ignored media (1)").waitFor();
+ await click("Restore");await page.getByText("No ignored videos.").waitFor();await click("Close");
+ await click("Filters");
  await page.getByLabel("Min match %").fill("99");
  await page.getByText("No groups match these filters.").waitFor();
  await click("Reset filters");
@@ -72,9 +131,9 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await page.locator(".pdc-tile").first().waitFor({state:"detached"});
  await click("History"); await click("Restore"); await page.getByText("Ignored pairs · 0").waitFor(); await click("Close");
  await page.locator(".pdc-tile").first().waitFor();
- await click("Compact");await page.locator(".pdc-layout-compact").waitFor();
- await click("List");await page.locator(".pdc-layout-list").waitFor();
- await click("Grid");
+ await page.getByLabel("View",{exact:true}).selectOption("compact");await page.locator(".pdc-layout-compact").waitFor();
+ await page.getByLabel("View",{exact:true}).selectOption("list");await page.locator(".pdc-layout-list").waitFor();
+ await page.getByLabel("View",{exact:true}).selectOption("grid");
  await page.getByText(/Suggested #1/).waitFor();
  await page.locator(".pdc-video-group").focus();
  await page.keyboard.press("2");
@@ -126,6 +185,21 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  assert.equal(await page.locator(".pdc-tile").count(),3);
  assert(await resume.isEnabled());
  assert(!(await page.evaluate(()=>window.actions.some(a=>["delete_scenes","reconfirm","scan"].includes(a)))));
+ assert.deepEqual(errors,[]);
+ {
+   await page.goto("http://mock.test/position");
+   for(const name of ["react","react-dom"])await page.addScriptTag({path:require("node:path").join(require("node:path").dirname(require.resolve(name)),"umd",name+".production.min.js")});
+   await page.evaluate(installMock);
+   await page.addStyleTag({path:"partialdup.css"});
+   await page.addScriptTag({path:"partialdup.js"});
+   const first=page.locator(".pdc-video-group").first();
+   page.once("dialog",d=>d.accept());
+   await first.locator(".pdc-tile").nth(2).getByText("Ignore in this group",{exact:true}).click();
+   await first.locator(".pdc-tile").nth(2).waitFor({state:"detached"});
+   const decision=await page.evaluate(()=>window.decision);
+   assert.deepEqual(decision,{action:"review",kind:"ignore_in_group",a:3,peers:[1,2]});
+   assert.deepEqual(await first.locator("small").allTextContents(),["#1","#2"]);
+ }
  assert.deepEqual(errors,[]);
  console.log("UI OK");
  }finally{await browser.close()}

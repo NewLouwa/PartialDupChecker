@@ -219,3 +219,9 @@ pause, changed or multi-file scenes are refused. Clear the selection before
 resuming. Resume confirmation reuses cached results and skips missing or
 changed videos and ignored pairs. Ordinary scans and host-level suspensions
 do not enable deletion. Keep your matching settings unchanged until completion.
+
+## Video review
+
+Delete file opens a review for one scene. Delete duplicates targets all copies except the protected video in that group. Select videos across groups and use Delete selected at the top or in the floating bar. Filters apply to groups. Review all paths and uncheck any files to retain. Manual mode protects no video. The final confirmation removes the checked scenes and their files from disk permanently.
+
+Ignore permanently hides the Stash scene ID across matches. Ignore group includes the kept scene. Ignore selected only affects the selection. Use Ignored media and Restore to undo this decision. Ignore pair only hides a relationship and is reversible from History.
