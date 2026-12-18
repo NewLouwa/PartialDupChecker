@@ -1,6 +1,6 @@
 const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("node:assert/strict");
 (async()=>{
- const browser=await chromium.launch({channel:"msedge",headless:true});
+ const browser=await chromium.launch({...(process.env.PDC_BROWSER_PATH ? {executablePath:process.env.PDC_BROWSER_PATH} : {channel:"msedge"}),headless:true});
  try {
  const page=await browser.newPage();
  page.setDefaultTimeout(5000);
@@ -57,7 +57,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  if(args.action==="pause_video")status={...status,paused:args.paused,pause_pending:args.paused};
  return {data:{runPluginOperation:args.action==="scan_status"?status:args.action==="clusters"?{clusters:ignored?[]:[group]}:{}}};
  }};
- window.PluginApi={React,libraries:{Bootstrap:{Button:"button",Badge:"span",Spinner:"span",Form:{Check:({label,...props})=>e("label",null,e("input",props),label),Control:"input"}},Apollo:{gql:x=>x[0],useApolloClient:()=>client},FontAwesomeSolid:{}},components:{Icon:()=>null},patch:{before:()=>{}},register:{route:(_,component)=>ReactDOM.createRoot(document.querySelector("main")).render(e(component))}};
+ window.PluginApi={React,libraries:{Bootstrap:{Button:"button",Badge:"span",Spinner:"span",Form:{Check:({label,...props})=>e("label",null,e("input",props),label),Control:({as="input",children,...props})=>e(as,props,children)}},Apollo:{gql:x=>x[0],useApolloClient:()=>client},FontAwesomeSolid:{}},components:{Icon:()=>null},patch:{before:()=>{}},register:{route:(_,component)=>ReactDOM.createRoot(document.querySelector("main")).render(e(component))}};
  };
  await page.evaluate(installMock);
  await page.addStyleTag({path:"partialdup.css"});
@@ -65,6 +65,22 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  const click=name=>page.getByRole("button",{name,exact:true}).click();
  await page.locator(".pdc-tile").first().waitFor();
  assert.equal(await page.locator(".pdc-tile").count(),3);
+ const language=page.locator(".pdc-language select");
+ assert.equal(await language.inputValue(),"en");
+ await page.locator(".pdc-tile").nth(1).getByText("Select").click();
+ await language.selectOption("fr");
+ await page.getByText("Supprimer la sélection (1)").first().waitFor();
+ assert.equal(await page.locator(".pdc-page").getAttribute("lang"),"fr");
+ assert.equal(await page.evaluate(()=>localStorage.getItem("partial_dup_checker.language")),"fr");
+ await click("Vider la sélection");
+ await click("Médias ignorés");await page.getByText("Aucune vidéo ignorée.").waitFor();await click("Fermer");
+ await page.locator(".pdc-tile").nth(1).getByText("Supprimer le fichier").click();
+ await page.getByText("Mettre à la corbeille (1)").waitFor();await click("Fermer");
+ await click("Filtres");await page.getByLabel("Résolution min.").waitFor();await click("Filtres");
+ await click("Aide");await page.getByText("Premiers pas").waitFor();await click("Masquer l’aide");
+ await click("Images");await page.getByText("Analyser les images").waitFor();await click("Vidéos");
+ await language.selectOption("en");
+ assert.equal(await page.evaluate(()=>localStorage.getItem("partial_dup_checker.language")),"en");
  assert.equal(await page.locator(".is-keep").count(),1);
  assert.equal(await page.getByRole("button",{name:"Delete selected (0)"}).count(),0);
  assert.equal(await page.locator(".pdc-filters").count(),0);
@@ -187,11 +203,17 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  assert(!(await page.evaluate(()=>window.actions.some(a=>["delete_scenes","reconfirm","scan"].includes(a)))));
  assert.deepEqual(errors,[]);
  {
+   await language.selectOption("fr");
    await page.goto("http://mock.test/position");
    for(const name of ["react","react-dom"])await page.addScriptTag({path:require("node:path").join(require("node:path").dirname(require.resolve(name)),"umd",name+".production.min.js")});
    await page.evaluate(installMock);
    await page.addStyleTag({path:"partialdup.css"});
    await page.addScriptTag({path:"partialdup.js"});
+   assert.equal(await language.inputValue(),"fr");
+   await click("Réglages");
+   await page.getByText("Réglages du plugin").waitFor();
+   await page.locator(".pdc-settings").getByText("Fermer").click();
+   await language.selectOption("en");
    const first=page.locator(".pdc-video-group").first();
    page.once("dialog",d=>d.accept());
    await first.locator(".pdc-tile").nth(2).getByText("Ignore in this group",{exact:true}).click();

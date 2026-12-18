@@ -1,7 +1,15 @@
 # Changelog
 
+English · [Français](fr/CHANGELOG.md)
+
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.18.1]
+
+- Add English and French controls, localized help and a per-browser language preference. English is the default.
+- Save paused full video confirmations and release the Stash queue. Resume checks the indexed files before continuing.
+- Include linked English and French documentation in the release package.
 
 ## [0.18.0] - 2026-12-16
 

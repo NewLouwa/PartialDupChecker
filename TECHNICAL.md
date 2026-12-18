@@ -1,5 +1,7 @@
 # PartialDupChecker — technical notes
 
+English · [Français](fr/TECHNICAL.md)
+
 ## Pipeline
 
 ```
@@ -123,3 +125,11 @@ Use an isolated Python environment with the plugin dependencies and requests.
 
 The browser test runs offline with synthetic streams. Validate the installed
 Stash player's codec support, authentication and responsive styles separately.
+
+## 0.18.1 checkpoints and localization
+
+A full video scan commits the parked status and `full_checkpoint` in one plugin SQLite transaction. During confirmation the plan stores the ordered candidates, file identities, cursor, results, elapsed time and decoded cache. The task then returns. The explicit resume request starts a detached worker, checks the configuration and validates file identities. Earlier phases reuse indexed data and may repeat candidate selection. Confirmation-only jobs use the independent `.reconfirm.sqlite` file.
+
+The header stores `en` or `fr` under `partial_dup_checker.language` in local storage. It defaults to English and remains usable in memory when storage is blocked. Translate UI literals only. Keep GraphQL operations, task names, stored codes and media data stable.
+
+For the browser regression suite, provide Playwright Core, React and React DOM with their UMD builds and run `node check_ui.cjs`. Edge is the default. Set `PDC_BROWSER_PATH` to a Chromium executable to select a different local browser. The test uses mocked GraphQL and a synthetic FFmpeg clip.

@@ -388,3 +388,7 @@
   .pdc-tools button {padding-inline:.32rem;font-size:.79rem}
   .pdc-delbar.pdc-floating {width:96vw;justify-content:center}
 }
+
+.pdc-page .pdc-language { display:inline-flex; align-items:center; gap:.45rem; margin:0; font-size:.9rem; }
+.pdc-page .pdc-language select { color:inherit; background:#182833; border:1px solid #577084; border-radius:.35rem; padding:.3rem .45rem; }
+.pdc-page .pdc-language select:focus-visible { outline:2px solid #62c6ff; outline-offset:2px; }

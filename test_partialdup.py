@@ -545,6 +545,46 @@ class MatchScaleTests(unittest.TestCase):
         self.assertFalse(st["pause_pending"])
         self.assertEqual(st["scenes_done"], 1)
 
+    def test_full_task_parks_releases_and_resumes(self):
+        db = partialdup._connect()
+        self.addCleanup(db.close)
+        scenes = [dict(id=i, path=f"/x/{i}.mp4", oshash=f"h{i}") for i in range(1,5)]
+        for scene in scenes:
+            self._insert(db,scene["id"],self.vocab[:20])
+        decoded = []
+        def decode(conn,sid,cfg,ff,cache):
+            if sid not in cache:
+                decoded.append(sid)
+                cache[sid]=_segs(self.vocab[:20])
+                if len(decoded)==2:
+                    partialdup.action_pause({"paused":True})
+            return cache[sid]
+        with patch.object(partialdup,"_SERVER_CONNECTION",{"Port":9999}), \
+             patch.object(partialdup,"_enumerate_scenes",return_value=scenes), \
+             patch.object(partialdup,"_index_scene",return_value=20) as index, \
+             patch.object(partialdup,"_deep_segments",side_effect=decode), \
+             patch.object(partialdup,"_ffmpeg_paths",return_value=("ff",None)), \
+             patch.object(partialdup,"_native_settings",return_value={}):
+            self.assertTrue(partialdup.action_task_scan({})["paused"])
+            st=partialdup.action_scan_status({})
+            self.assertTrue(st["parked"] and not st["worker_alive"])
+            self.assertEqual(st["confirmed"],1)
+            self.assertTrue(partialdup.action_task_scan({})["skipped"])
+            partialdup.action_media_list(dict(kind="block",scene_ids=[4]))
+            with patch.object(partialdup,"_spawn_worker",side_effect=OSError):
+                with self.assertRaises(OSError):
+                    partialdup.action_reconfirm(dict(resume=True))
+            self.assertTrue(partialdup.action_scan_status({})["parked"])
+            with patch.object(partialdup,"_spawn_worker",return_value=42) as spawn:
+                partialdup.action_reconfirm(dict(resume=True))
+                self.assertEqual(spawn.call_args.args[1],"resume_full")
+            partialdup._worker_loop({},resume_full=True)
+            st=partialdup.action_scan_status({})
+            self.assertEqual(st["phase"],"done",st)
+            self.assertEqual(index.call_count,4)
+            self.assertEqual(decoded,[1,2,3])
+            self.assertEqual(partialdup.action_results({})["total"],3)
+
     def test_ui_recheck_skips_changed_scenes_and_resumes(self):
         conn = partialdup._connect()
         self.addCleanup(conn.close)

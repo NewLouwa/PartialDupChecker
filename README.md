@@ -1,5 +1,7 @@
 # Partial Duplicate Checker
 
+English · [Français](fr/README.md)
+
 A Stash plugin that finds the duplicates Stash's built-in checker **can't** —
 clips cut out of longer scenes, montages, and re-edits — and sorts them into
 three levels. It runs **alongside** the native duplicate checker, never replaces it.
@@ -48,8 +50,7 @@ Updates show up in **Installed Plugins** whenever a new build is published.
 > `yaml: line 35: mapping values are not allowed in this context`.
 
 Dependencies on the Stash host: `requests`, `Pillow`, `numpy`, and
-`ffmpeg`/`ffprobe` (see below). The source package is slim - it does not bundle
-`_vendor/`.
+`ffmpeg`/`ffprobe` (see below). The release ZIP includes a NumPy fallback for Alpine x86-64 with CPython 3.12. See [packaging](SOURCE.md) for platform details.
 
 ### Option B - manual copy
 
@@ -73,35 +74,23 @@ Dependencies on the Stash host: `requests`, `Pillow`, `numpy`, and
      config, or `PDC_FFMPEG`/`PDC_FFPROBE` env). The lazy imports mean the plugin
      still loads and `check` works without the deps — it just reports what's missing.
 
-## Use
+## Language and review
 
-Open **Partial Dup** from the main nav menu (or the navbar icon), then:
+Open **Partial Dup** and choose **Language → Français** in the header. English is the default. The choice applies immediately in this tab and is saved per browser and Stash origin when local storage is available. To switch back choose **Langue → English**. Stash task names, server diagnostics and library metadata retain their original language.
 
-1. Pick **Videos** or **Images** at the top and click **Scan**. The scan runs as a
-   native Stash Task (also startable from Settings ▸ Tasks ▸ Plugin Tasks), so
-   it's tracked in Stash's own Job Queue - visible, cancellable, and it keeps
-   going if you close the tab; progress shows live on this page too. **Cancel
-   scan** here (or Stop from the Job Queue) stops it.
-2. Each box is one group of duplicates. The header shows the copy to **KEEP** —
-   by default the longest video / largest image. Filter videos by tab:
-   **All / Duplicate / Part / Cut-Montage**.
-3. **Videos: pick a keep mode.** The **Keep:** bar applies a rule to every
-   group at once — **Longest** (default), **Newest** or **Oldest** (by the
-   scene's created date in Stash), or **Manual** to decide group by group.
-4. **Not the copy you want?** Click the green **Keep** button on any other row
-   (works in every mode) — it becomes the keeper, and the previous one drops
-   into the list where it can be selected like any other match.
-5. Tick the copies to remove and click **Delete**. The keeper is never
-   selectable, so you can't delete what you're keeping. Deletion removes files
-   from disk and is the **only** thing that writes to your library — scanning
-   never modifies anything.
+1. Select **Videos → Scan videos**. For an existing index, **Confirm only** checks indexed matches without a full scan.
+2. Use **Compare** before choosing **Keep**. A group may contain different edits. **Manual** leaves every file unprotected.
+3. Use **Ignore in this group** to hide current relationships or **Ignore selected** to exclude videos across scans. Restore pairs from **History** and videos from **Ignored media**.
+4. Review **Merge** before removal. **Delete selected** opens a review dialog. With temporary trash enabled, only files are recoverable. Stash metadata is removed. Emptying trash or deleting with trash disabled is permanent.
+5. For images, check the gallery switch. Enabling it lets the next scan create galleries.
 
-Image mode can also auto-collect visually-similar (non-identical) images into
-Stash galleries — dry-run by default; flip the toggle to actually create them.
+**Pause** saves progress at a safe boundary. Wait for **Checkpoint saved** before leaving the job. During full video confirmation the saved checkpoint releases the Stash queue. Use **Resume confirmation** to continue. A cancellation does not request a checkpoint.
+
+See the [user guide](HELP.md), [technical notes](TECHNICAL.md) and [release notes](CHANGELOG.md).
 
 ## Fingerprinting modes
 
-Set in the config (`set_config` action / future settings panel):
+Choose a mode in **Settings** before starting a new scan.
 
 - **hybrid** (default) — fast pass over Stash's existing sprite thumbnails to
   shortlist candidate pairs, then ffmpeg-decode just those candidates for precise

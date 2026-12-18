@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.18.0"
+VERSION = "0.18.1"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -1069,51 +1069,112 @@ def _match_and_classify(conn, cfg, server_connection=None, ffmpeg=None, active=N
     # ranges and drop sprite-only coincidences; resolve a capped set of
     # cross-space candidates.
     if hybrid:
-        _set_status(conn, phase="confirming")
-        deep_cache = {}
-        max_deep = cfg["max_deep_scenes"]
-        budget_s = cfg["max_deep_seconds"]
-        t0 = time.monotonic()
-        # Strongest hits first so the (bounded) ffmpeg budget refines the most
-        # confident matches; cross-space candidates after, capped.
-        ordered = [(lo, hi) for lo, hi, _ in
-                   sorted(hits, key=lambda x: -x[2]["confidence"])]
-        dropped = max(0, len(cross) - cfg["max_deep_pairs"])
-        todo = ordered + cross[: cfg["max_deep_pairs"]]
-        _set_status(conn, confirm_total=len(todo), confirmed=0)
-        confirmed = 0
-        stopped = None
-        preview = Preview(conn)
-        for lo, hi in todo:
-            if budget_s > 0 and time.monotonic() - t0 > budget_s:
+        ordered = [(a,b) for a,b,_ in sorted(hits,key=lambda x:-x[2]["confidence"])]
+        todo = ordered + cross[:cfg["max_deep_pairs"]]
+        dropped = max(0,len(cross)-cfg["max_deep_pairs"])
+        return _full_confirm(conn,cfg,ffmpeg,todo,results,dropped)
+    return _publish_full(conn,results)
+
+
+class FullPause(Exception):
+    """Unwind to the nearest complete pair or the indexing pass."""
+
+
+def _park_full(conn, plan):
+    # Commit the cursor, results, cache and visible pause as a single transaction.
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        st = _meta_get(conn,"scan_status")
+        if st.get("worker_pid") != os.getpid():
+            raise PdcError("Scan ownership changed")
+        if plan:
+            st.update(phase="confirming", confirmed=plan["cursor"], confirm_total=len(plan["todo"]),
+                      deep_scenes=len(plan["cache"]))
+        st.update(full_scan=True, checkpoint_ready=True, parked=True, paused=True,
+                  running=True, worker_pid=None, updated_at=time.time())
+        conn.executemany("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)",
+                         [("full_checkpoint",json.dumps({"status":st,"plan":plan})),
+                          ("scan_status",json.dumps(st)),("pause_for","null")])
+
+
+def _full_plan(conn,cfg,todo,results,dropped,cursor,cache,elapsed):
+    ids = {i for pair in todo for i in pair}
+    files = {str(i):[h,path] for i,h,path in conn.execute(
+        "SELECT scene_id,file_hash,path FROM scenes") if i in ids}
+    return dict(cfg=cfg,todo=todo,results=[[a,b,r] for (a,b),r in results.items()],
+                dropped=dropped,cursor=cursor,cache=cache,elapsed=elapsed,files=files)
+
+
+def _resume_full(conn,sc,saved):
+    plan = saved["plan"]
+    cfg = _get_config(conn)
+    if cfg != plan["cfg"]:
+        raise PdcError("Settings changed. Restore the original confirmation settings.")
+    indexed = {str(i):[h,path] for i,h,path in conn.execute("SELECT scene_id,file_hash,path FROM scenes")}
+    scenes = _enumerate_scenes(sc)
+    if not scenes:
+        raise PdcError("Cannot verify current videos")
+    valid = set()
+    for scene in scenes:
+        sid = str(scene["id"])
+        old = plan["files"].get(sid)
+        if (old and old == indexed.get(sid) and old[1]==scene["path"]
+                and (old[0] or "").startswith(_file_hash(scene)+"|")):
+            valid.add(int(sid))
+    ffmpeg,_ = _ffmpeg_paths(cfg)
+    if not ffmpeg:
+        raise PdcError("FFmpeg unavailable")
+    return _full_confirm(conn,cfg,ffmpeg,plan["todo"],
+        {(a,b):r for a,b,r in plan["results"] if a in valid and b in valid},
+        plan["dropped"],plan["cursor"],{int(k):v for k,v in plan["cache"].items() if int(k) in valid},
+        plan["elapsed"],valid)
+
+
+def _full_confirm(conn,cfg,ffmpeg,todo,results,dropped,cursor=0,cache=None,elapsed=0,valid=None):
+    cache = {} if cache is None else cache
+    start = time.monotonic()
+    limit = cfg["max_deep_seconds"]
+    blocked = {r[0] for r in conn.execute("SELECT scene_id FROM ignored_media")}
+    ignored = set(map(tuple,conn.execute("SELECT lo,hi FROM ignored_pairs")))
+    preview = Preview(conn)
+    stopped = None
+    try:
+        _set_status(conn,phase="confirming",confirm_total=len(todo),confirmed=cursor,deep_scenes=len(cache))
+        for i in range(cursor,len(todo)):
+            a,b = todo[i]
+            if limit and elapsed+time.monotonic()-start > limit:
                 stopped = "time-budget"
                 break
-            # ffmpeg scene budget: skip pairs needing a not-yet-decoded scene
-            # once the distinct-scene cap is reached (keep the fast result).
-            if (len(deep_cache) >= max_deep
-                    and lo not in deep_cache and hi not in deep_cache):
-                stopped = "scene-budget"
+            if (a in blocked or b in blocked or tuple(sorted((a,b))) in ignored or
+                    (valid is not None and (a not in valid or b not in valid))):
+                cursor = i+1
                 continue
-            dlo = _deep_segments(conn, lo, cfg, ffmpeg, deep_cache)
-            dhi = _deep_segments(conn, hi, cfg, ffmpeg, deep_cache)
-            if dlo and dhi:
-                r = _match_pair(dlo, dhi, cfg)
-                if r:
-                    results[(lo, hi)] = r
+            if len(cache)>=cfg["max_deep_scenes"] and a not in cache and b not in cache:
+                stopped = "scene-budget"
+                cursor = i+1
+                continue
+            x = _deep_segments(conn,a,cfg,ffmpeg,cache)
+            y = _deep_segments(conn,b,cfg,ffmpeg,cache)
+            res = None
+            if x and y:
+                res = _match_pair(x,y,cfg)
+                if res:
+                    results[a,b] = res
                 else:
-                    results.pop((lo, hi), None)  # deep ran, no match → drop
-            confirmed += 1
-            preview.add(lo, hi, r if dlo and dhi else None, confirmed, len(todo))
-            if confirmed % 5 == 0 or confirmed == 1 or _meta_get(conn, "pause_for"):
-                _progress(0.92 + 0.07 * confirmed / max(1, len(todo)))
-                _set_status(conn, confirmed=confirmed, deep_scenes=len(deep_cache))
-        _set_status(conn, confirmed=confirmed, deep_scenes=len(deep_cache),
-                    confirmation_stop=stopped, cross_dropped=dropped)
-        if stopped or dropped:
-            _log(f"deep-confirm bounded: confirmed={confirmed}, "
-                 f"deep_scenes={len(deep_cache)}, stopped={stopped}, "
-                 f"cross_dropped={dropped} (rest keep fast/sprite classification)")
+                    results.pop((a,b),None)
+            cursor = i+1
+            preview.add(a,b,res,cursor,len(todo))
+            if cursor%5==0 or cursor==1 or _meta_get(conn,"pause_for"):
+                _progress(0.92+0.07*cursor/max(1,len(todo)))
+                _set_status(conn,confirmed=cursor,deep_scenes=len(cache))
+        _set_status(conn,confirmed=cursor,deep_scenes=len(cache),confirmation_stop=stopped,cross_dropped=dropped)
+    except FullPause:
+        _park_full(conn,_full_plan(conn,cfg,todo,results,dropped,cursor,cache,elapsed+time.monotonic()-start))
+        raise ConfirmationParked()
+    return _publish_full(conn,results)
 
+
+def _publish_full(conn,results):
     # No commit between clearing the old snapshot and publishing the new one.
     with conn:
         conn.execute("DELETE FROM groups")
@@ -1563,6 +1624,8 @@ def _pause_point(conn, st):
     if not st.get("running") or st.get("worker_pid") != os.getpid() or st.get("scope") != "video":
         return
     while _meta_get(conn, "pause_for") == st.get("started_at") and st.get("started_at"):
+        if st.get("full_scan"):
+            raise FullPause()
         if st.get("reconfirm") and st.get("checkpoint_ready") and st.get("phase") == "confirming":
             st.update(parked=True, paused=True, worker_pid=None)
             _meta_set(conn,"scan_status",st)
@@ -1631,6 +1694,17 @@ def action_reconfirm(args):
         old = _meta_get(conn, "scan_status", {})
         if _occupied(old) and not (old.get("parked") and args.get("resume") is True):
             raise PdcError("A job is already running")
+        if old.get("parked") and old.get("full_scan"):
+            saved = _meta_get(conn,"full_checkpoint")
+            if not saved or saved["status"]["started_at"] != old["started_at"]:
+                raise PdcError("Full scan checkpoint unavailable")
+            _set_status(conn,phase="starting",running=True,full_scan=True)
+            try:
+                pid = _spawn_worker(_SERVER_CONNECTION,"resume_full")
+            except Exception:
+                _meta_set(conn,"scan_status",old)
+                raise
+            return {"started":True,"worker_pid":pid}
         if cfg["mode"] != "hybrid":
             raise PdcError("Choose Hybrid mode first")
         if not _dep_available("numpy"):
@@ -1701,7 +1775,7 @@ def action_scan_status(args):
         st["pause_pending"] = bool(st.get("started_at") and _meta_get(conn, "pause_for") == st["started_at"])
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
         if st.get("parked"):
-            st.update(phase="confirming", running=True, paused=True, pause_pending=False)
+            st.update(running=True, paused=True, pause_pending=False)
             return st
         decode = _meta_get(conn, "decode_progress")
         if st.get("running") and decode and decode["pid"] == st.get("worker_pid") and decode["updated_at"] >= st.get("started_at",0):
@@ -2188,7 +2262,9 @@ def action_delete_scenes(args):
                     if conn.execute("SELECT 1 FROM ignored_media WHERE scene_id=?", (sid,)).fetchone():
                         raise PdcError("Ignored media cannot be deleted")
                     if st.get("parked"):
-                        if not os.path.isfile(_db_path()+".reconfirm.sqlite"):
+                        if st.get("full_scan") and not conn.execute("SELECT 1 FROM meta WHERE k='full_checkpoint'").fetchone():
+                            raise PdcError("Missing full scan checkpoint")
+                        if not st.get("full_scan") and not os.path.isfile(_db_path()+".reconfirm.sqlite"):
                             raise PdcError("Missing confirmation checkpoint")
                         if not conn.execute("SELECT 1 FROM groups WHERE (scene_a=? OR scene_b=?) "
                                 "AND NOT EXISTS (SELECT 1 FROM ignored_media WHERE scene_id IN (scene_a,scene_b)) "
@@ -2527,10 +2603,21 @@ def _abs_url(base, maybe_url):
 # --------------------------------------------------------------------------- #
 # Worker loop  (Phase 1: enumerate; fingerprint/match added in later phases)
 # --------------------------------------------------------------------------- #
-def _worker_loop(server_connection):
+def _worker_loop(server_connection, resume_full=False):
     _log(f"worker started pid={os.getpid()}")
     conn = _connect()
+    saved = _meta_get(conn,"full_checkpoint") if resume_full else None
     try:
+        if resume_full and not saved:
+            raise PdcError("Full scan checkpoint missing")
+        if saved and saved["plan"]:
+            st = dict(saved["status"], started_at=time.time(), worker_pid=os.getpid(),
+                      parked=False,paused=False,error=None,preview_revision=0)
+            _meta_set(conn,"scan_status",st)
+            groups = _resume_full(conn,server_connection,saved)
+            _set_status(conn,running=False,phase="done",groups=groups,finished_at=time.time())
+            _meta_set(conn,"full_checkpoint",None)
+            return
         cfg = _get_config(conn)
         ffmpeg, _ = _ffmpeg_paths(cfg)
         # 'deep' mode deep-indexes everything; 'fast'/'hybrid' build the fast
@@ -2538,7 +2625,7 @@ def _worker_loop(server_connection):
         primary = "deep" if cfg.get("mode") == "deep" else "fast"
 
         _set_status(conn, running=True, phase="enumerating", worker_pid=os.getpid(),
-                    scenes_done=0, errors=0)
+                    scenes_done=0, errors=0, full_scan=True)
         scenes = _enumerate_scenes(server_connection)
         _set_status(conn, scenes_total=len(scenes), phase="indexing")
         _log(f"enumerated {len(scenes)} scenes; indexing pass={primary}")
@@ -2597,8 +2684,15 @@ def _worker_loop(server_connection):
         _set_status(conn, running=False, phase="done", groups=groups,
                     finished_at=time.time())
         _plog("i", f"Partial dup scan complete: {groups} match group(s)")
+    except FullPause:
+        _park_full(conn,None)
+    except ConfirmationParked:
+        _plog("i","Scan paused and saved. Stash queue released.")
     except Exception as e:
         conn.rollback()
+        if saved:
+            _meta_set(conn,"scan_status",dict(saved["status"],error=str(e)))
+            return
         _log(f"worker error: {type(e).__name__}: {e}")
         try:
             _set_status(conn, running=False, phase="error", error=str(e))
@@ -2639,6 +2733,8 @@ def action_task_scan(args):
         conn.close()
     if st.get("phase") == "error":
         raise PdcError(st.get("error") or "Scan failed")
+    if st.get("parked"):
+        return {"paused": True, "phase": st.get("phase")}
     return {"done": True, "groups": st.get("groups"), "phase": st.get("phase")}
 
 
@@ -2840,6 +2936,8 @@ def main():
         if args.get("kind") in ("reconfirm", "resume"):
             sys.modules["partialdup"] = sys.modules[__name__]
             _recheck(_SERVER_CONNECTION, args["kind"] == "resume")
+        elif args.get("kind") == "resume_full":
+            _worker_loop(_SERVER_CONNECTION, resume_full=True)
         elif args.get("kind") == "images":
             _worker_loop_images(_SERVER_CONNECTION)
         else:

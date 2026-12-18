@@ -1,5 +1,7 @@
 # Installing via a Stash plugin source
 
+English · [Français](fr/SOURCE.md)
+
 This lets you install and update Partial Duplicate Checker through Stash's normal
 plugin UI (Settings > Plugins > Available Plugins > Add Source), exactly like the
 community plugins - instead of copying files by hand.
@@ -21,7 +23,9 @@ To publish an update: rebuild (`./build_source.sh`, or the same steps on Windows
 then commit and fast-forward the `dist/` contents to the `source` branch. The version string embeds
 a build stamp so Stash offers it as an update.
 
-### 0.16.0 runtime
+### Runtime and languages
+
+The release ZIP includes the English Markdown files and their French counterparts under `fr/`. The language selector ships inside `partialdup.js`.
 
 The source ZIP includes the complete upstream NumPy 2.5.5 wheel contents
 and license notices under _vendor for CPython 3.12 on Alpine x86-64.

@@ -14,6 +14,12 @@
   }
   const React = api.React;
   const e = React.createElement;
+  // Only translate UI literals. Never transform filenames, titles or API values.
+  const LANG_KEY = "partial_dup_checker.language";
+  let language = "en";
+  try { if (window.localStorage.getItem(LANG_KEY)==="fr") language="fr"; } catch {}
+  const tr = (en,fr) => language==="fr" ? fr : en;
+  const locale = () => tr("en-US","fr-FR");
   const { Button, Badge, Spinner, Form } = api.libraries.Bootstrap;
   const { gql, useApolloClient } = api.libraries.Apollo;
   const { Icon } = api.components;
@@ -25,22 +31,23 @@
   const NATIVE_ROUTE = "/sceneDuplicateChecker";
   const LOG = "[partialdup]";
 
-  const LEVELS = {
-    DUPLICATE: { label: "Duplicate", variant: "danger" },
-    PART: { label: "Part", variant: "warning" },
-    CUT: { label: "Cut/Montage", variant: "info" },
-  };
+  const LEVELS = () => ({
+    DUPLICATE: { label: tr("Duplicate", "Doublon"), variant: "danger" },
+    PART: { label: tr("Part", "Extrait"), variant: "warning" },
+    CUT: { label: tr("Cut/Montage", "Coupe/Montage"), variant: "info" },
+  });
 
   const HELP = [
     { t: "Overview", c: [
       ["p", "Finds duplicates Stash's built-in checker can't see. Videos: clips, cuts " +
         "and montages taken from videos you already have. Images: near-duplicates (crops/" +
         "resizes/re-encodes) plus visually-similar groups. It never changes your library " +
-        "unless you delete something."],
+        "until you request changes such as deletion, metadata merging or gallery creation."],
     ]},
     { t: "Quick start", c: [
       ["ol", [
-        "Pick Videos or Images at the top.",
+        "Pick Videos or Images at the top. Change Language to Français for French controls.",
+        "Pause a video scan and wait for the saved checkpoint before continuing your review. Resume confirmation reuses saved work for unchanged videos.",
         "Click Scan - it runs as a Stash Task in the background (also startable from " +
           "Settings > Tasks), so it shows up in Stash's own Job Queue and survives " +
           "closing this tab. Cancel scan here (or Stop from the Job Queue) stops it.",
@@ -54,7 +61,7 @@
           "that group; Select all duplicates ticks every non-kept file of every group.",
         "Merge previews metadata from a video before you choose fields to apply to the kept copy. Files retain their names.",
         "Ignore a match hides a direct match across rescans. History restores ignored pairs.",
-        "Tick the ones to remove, click Delete, and confirm.",
+        "Select copies and review the removal dialog. Temporary trash restores files only. Permanent deletion cannot be undone.",
         "Groups load 25 at a time (Load more / Show all at the bottom) - a big " +
           "library can return thousands of groups, and rendering them all at once " +
           "would make the page sluggish.",
@@ -155,7 +162,7 @@
     ]},
     { t: "FAQ", c: [
       ["dl", [
-        ["Does it change my library?", "No. Scanning only reads. Deletes happen only when you click them."],
+        ["Does it change my library?", "Video scans read your library. Gallery creation, metadata merges and removal change Stash when enabled or confirmed."],
         ["Where do I run it?", "This page, or Settings > Tasks > Plugin Tasks - either way it's the same " +
           "Stash Task, tracked in Stash's Job Queue with a progress bar and completion notification."],
         ["Can I cancel a scan?", "Yes - the Cancel scan button here, or Stop on the job from Stash's own " +
@@ -164,7 +171,30 @@
     ]},
   ];
 
-  const renderHelp = () => HELP.map((s, i) =>
+  const HELP_FR = [
+    {t:"Premiers pas",c:[["ol",[
+      "Choisissez Vidéos ou Images. Lancez une analyse depuis DupChecker ou les tâches Stash.",
+      "Dans chaque groupe, vérifiez les passages communs avec Comparer. Un montage peut contenir des passages uniques.",
+      "La copie à conserver est entourée de vert. Le mode manuel désactive cette protection."
+    ]]]},
+    {t:"Vidéos et réglages",c:[["dl",[
+      ["Doublon, extrait et montage","Ces catégories indiquent respectivement une similitude globale, un passage continu commun ou plusieurs passages partagés. Vérifiez avant toute suppression."],
+      ["Hybride","Les vignettes servent à présélectionner les paires. FFmpeg vérifie les candidates. Le mode rapide utilise les vignettes, le mode approfondi décode chaque scène."],
+      ["Précision","Un intervalle court améliore la précision temporelle. Réduire la distance de Hamming rend la comparaison plus stricte. Les limites de traitement peuvent laisser des résultats provisoires."],
+      ["Pause","Attendez la confirmation de l’enregistrement avant de quitter. La reprise de la confirmation réutilise les résultats des fichiers inchangés. Une pause avant cette étape peut relancer la présélection."],
+      ["Confirmer uniquement","Vérifie les correspondances indexées sans réindexer la bibliothèque."],
+      ["Filtres","Un groupe reste entier dès qu’une correspondance satisfait les critères. Vérifiez les éléments cochés, y compris dans les groupes non affichés."]
+    ]]]},
+    {t:"Trier et restaurer",c:[["ul",[
+      "Ignorer dans ce groupe masque les liens actuels. Rétablissez les paires dans Historique. Ignorer la sélection masque les vidéos dans toutes les recherches jusqu’à leur réintégration depuis Médias ignorés.",
+      "Fusionner permet de copier les champs cochés vers la scène conservée. Vérifiez le sens de la flèche avant de valider.",
+      "Pour supprimer plusieurs fichiers, cochez-les puis ouvrez Supprimer la sélection. Relisez les chemins et décochez les fichiers à conserver.",
+      "La corbeille temporaire permet de restaurer le fichier seul. Réanalysez son dossier dans Stash. Les anciennes métadonnées ne sont pas restaurées. Vider la corbeille ou supprimer sans corbeille est irréversible."
+    ]]]},
+    {t:"Images",c:[["p","Le seuil de distance des empreintes règle la détection des doublons. La création de galeries d’images similaires est facultative. Vérifiez son état et les exclusions avant l’analyse."]]},
+    {t:"Raccourcis",c:[["p","J et K parcourent les groupes. C ouvre la comparaison. Les chiffres 1 à 9 choisissent la copie à conserver. Espace commande la lecture, les flèches déplacent de cinq secondes et Échap ferme la fenêtre."]]}
+  ];
+  const renderHelp = () => tr(HELP,HELP_FR).map((s, i) =>
     e("section", { key: i, className: "pdc-help-sec" },
       e("h4", null, s.t),
       s.c.map((blk, j) => {
@@ -224,25 +254,25 @@
     }
   `;
 
-  const KEEP_MODES = [
-    { key: "LONGEST", label: "Longest" },
-    { key: "BEST", label: "Best quality" },
-    { key: "NEWEST", label: "Newest" },
-    { key: "OLDEST", label: "Oldest" },
-    { key: "MANUAL", label: "Manual" },
+  const KEEP_MODES = () => [
+    { key: "LONGEST", label: tr("Longest", "La plus longue") },
+    { key: "BEST", label: tr("Best quality", "Meilleure qualité") },
+    { key: "NEWEST", label: tr("Newest", "Plus récent") },
+    { key: "OLDEST", label: tr("Oldest", "Plus ancien") },
+    { key: "MANUAL", label: tr("Manual", "Manuel") },
   ];
   // Quality ranking: resolution first, bitrate as tiebreak, then file size.
   const qScore = (q) => q ? (q.w || 0) * (q.h || 0) * 1e7 + (q.br || 0) + (q.size || 0) / 1e6 : -1;
   const qLabel = (q) => q && q.w && q.h ? `${q.w}x${q.h}` : "";
 
-  const IKEEP_MODES = [
-    { key: "LARGEST", label: "Largest" },
-    { key: "NEWEST", label: "Newest" },
-    { key: "OLDEST", label: "Oldest" },
-    { key: "MANUAL", label: "Manual" },
+  const IKEEP_MODES = () => [
+    { key: "LARGEST", label: tr("Largest", "La plus grande") },
+    { key: "NEWEST", label: tr("Newest", "Plus récent") },
+    { key: "OLDEST", label: tr("Oldest", "Plus ancien") },
+    { key: "MANUAL", label: tr("Manual", "Manuel") },
   ];
   // View-time match filter over the stored pairs (phash hamming distance).
-  const IMATCH_MODES = [
+  const IMATCH_MODES = () => [
     { key: "normal", label: "Normal", md: null },   // current image_dup_hamming
     { key: "strict", label: "Strict", md: 2 },
     { key: "exact", label: "Exact", md: 0 },
@@ -256,26 +286,26 @@
 
   // Backend tunables exposed in the Settings panel. Keys must exist in the
   // plugin's DEFAULT_CONFIG (set_config rejects unknown keys).
-  const CFG_FIELDS = [
-    { g: "Video scan", k: "mode", label: "Scan mode", type: "select", opts: [
-        ["hybrid", "Hybrid - sprites shortlist, ffmpeg confirms (recommended)"],
-        ["fast", "Fast - sprite thumbnails only (~30s granularity)"],
-        ["deep", "Deep - ffmpeg-decode every scene (slow, most accurate)"]] },
-    { g: "Video scan", k: "deep_interval_s", label: "Deep sampling interval (s)", type: "number", min: 0.5, max: 30, step: 0.5,
-      help: "ffmpeg sampling cadence; lower = finer matches, slower scan" },
-    { g: "Video scan", k: "min_match_seconds", label: "Min match length (s)", type: "number", min: 0, max: 300, step: 1,
-      help: "reject matches whose longest shared run is shorter than this" },
-    { g: "Video scan", k: "segment_hamming", label: "Segment similarity (hamming 0-16)", type: "int", min: 0, max: 16,
-      help: "lower = stricter frame matching, fewer coincidences" },
-    { g: "Match thresholds (0-1)", k: "dup_min_coverage", label: "Duplicate: min coverage", type: "number", min: 0, max: 1, step: 0.01 },
-    { g: "Match thresholds (0-1)", k: "part_min_coverage", label: "Part: min contiguous coverage", type: "number", min: 0, max: 1, step: 0.01 },
-    { g: "Match thresholds (0-1)", k: "cut_min_coverage", label: "Cut/Montage: min total coverage", type: "number", min: 0, max: 1, step: 0.01 },
-    { g: "Performance limits", k: "min_candidate_segs", label: "Min shared segments to shortlist", type: "int", min: 1, max: 100 },
-    { g: "Performance limits", k: "top_k_candidates", label: "Candidates per scene (top-K)", type: "int", min: 1, max: 1000 },
-    { g: "Performance limits", k: "max_candidate_pairs", label: "Max candidate pairs", type: "int", min: 100, max: 10000000 },
-    { g: "Performance limits", k: "max_deep_scenes", label: "Hybrid: max deep scenes", type: "int", min: 1, max: 100000 },
-    { g: "Performance limits", k: "max_deep_pairs", label: "Hybrid: max deep pairs", type: "int", min: 1, max: 1000000 },
-    { g: "Performance limits", k: "max_deep_seconds", label: "Hybrid: deep time budget (s, 0 = unlimited)", type: "int", min: 0, max: 86400 },
+  const CFG_FIELDS = () => [
+    { g: tr("Video scan", "Analyse vidéo"), k: "mode", label: tr("Scan mode", "Mode d’analyse"), type: "select", opts: [
+        ["hybrid", tr("Hybrid - sprites shortlist, ffmpeg confirms (recommended)", "Hybride — présélection par vignettes, confirmation par FFmpeg (recommandé)")],
+        ["fast", tr("Fast - sprite thumbnails only (~30s granularity)", "Rapide — vignettes uniquement (précision d’environ 30 s)")],
+        ["deep", tr("Deep - ffmpeg-decode every scene (slow, most accurate)", "Approfondi — décodage de chaque scène par FFmpeg (lent, plus précis)")]] },
+    { g: tr("Video scan", "Analyse vidéo"), k: "deep_interval_s", label: tr("Deep sampling interval (s)", "Intervalle d’échantillonnage (s)"), type: "number", min: 0.5, max: 30, step: 0.5,
+      help: tr("ffmpeg sampling cadence; lower = finer matches, slower scan", "Réduire l’intervalle améliore la précision et ralentit l’analyse.") },
+    { g: tr("Video scan", "Analyse vidéo"), k: "min_match_seconds", label: tr("Min match length (s)", "Durée minimale commune (s)"), type: "number", min: 0, max: 300, step: 1,
+      help: tr("reject matches whose longest shared run is shorter than this", "Écarter les correspondances dont le plus long passage commun est plus court.") },
+    { g: tr("Video scan", "Analyse vidéo"), k: "segment_hamming", label: tr("Segment similarity (hamming 0-16)", "Similarité des segments (distance de Hamming de 0 à 16)"), type: "int", min: 0, max: 16,
+      help: tr("lower = stricter frame matching, fewer coincidences", "Une valeur basse réduit les coïncidences.") },
+    { g: tr("Match thresholds (0-1)", "Seuils de correspondance (0 à 1)"), k: "dup_min_coverage", label: tr("Duplicate: min coverage", "Doublon · couverture minimale"), type: "number", min: 0, max: 1, step: 0.01 },
+    { g: tr("Match thresholds (0-1)", "Seuils de correspondance (0 à 1)"), k: "part_min_coverage", label: tr("Part: min contiguous coverage", "Extrait · couverture continue minimale"), type: "number", min: 0, max: 1, step: 0.01 },
+    { g: tr("Match thresholds (0-1)", "Seuils de correspondance (0 à 1)"), k: "cut_min_coverage", label: tr("Cut/Montage: min total coverage", "Montage · couverture totale minimale"), type: "number", min: 0, max: 1, step: 0.01 },
+    { g: tr("Performance limits", "Limites de traitement"), k: "min_candidate_segs", label: tr("Min shared segments to shortlist", "Segments communs requis pour la présélection"), type: "int", min: 1, max: 100 },
+    { g: tr("Performance limits", "Limites de traitement"), k: "top_k_candidates", label: tr("Candidates per scene (top-K)", "Candidats par scène"), type: "int", min: 1, max: 1000 },
+    { g: tr("Performance limits", "Limites de traitement"), k: "max_candidate_pairs", label: tr("Max candidate pairs", "Nombre maximal de paires candidates"), type: "int", min: 100, max: 10000000 },
+    { g: tr("Performance limits", "Limites de traitement"), k: "max_deep_scenes", label: tr("Hybrid: max deep scenes", "Hybride · maximum de scènes à décoder"), type: "int", min: 1, max: 100000 },
+    { g: tr("Performance limits", "Limites de traitement"), k: "max_deep_pairs", label: tr("Hybrid: max deep pairs", "Hybride · maximum de paires entre modes"), type: "int", min: 1, max: 1000000 },
+    { g: tr("Performance limits", "Limites de traitement"), k: "max_deep_seconds", label: tr("Hybrid: deep time budget (s, 0 = unlimited)", "Hybride · durée limite (s, 0 pour illimité)"), type: "int", min: 0, max: 86400 },
   ];
 
   // Navbar display preference. Resolution order: per-browser localStorage
@@ -283,12 +313,12 @@
   // > "both". Read on every navbar render so a change applies on the next
   // navigation/reload.
   const NAV_PREF_KEY = "pdc_nav_display";
-  const NAV_PREFS = [
-    ["both", "Menu entry + right-side icon"],
-    ["menu", "Menu entry only (icon + name)"],
-    ["icon", "Right-side icon only"],
+  const NAV_PREFS = () => [
+    ["both", tr("Menu entry + right-side icon", "Entrée du menu et icône à droite")],
+    ["menu", tr("Menu entry only (icon + name)", "Menu uniquement (icône et nom)")],
+    ["icon", tr("Right-side icon only", "Icône à droite uniquement")],
   ];
-  const isNavPref = (v) => NAV_PREFS.some((p) => p[0] === v);
+  const isNavPref = (v) => NAV_PREFS().some((p) => p[0] === v);
   let navPrefServer = null;
   try {
     window.fetch("/graphql", {
@@ -327,20 +357,20 @@
     return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
   };
   const basename = (p) => (p || "").replace(/\\/g, "/").split("/").pop();
-  const fmtDate = (ms) => ms ? new Date(ms).toLocaleDateString() : "";
+  const fmtDate = (ms) => ms ? new Date(ms).toLocaleDateString(locale()) : "";
 
   const sThumb = (id, meta) =>
     e("a", { href: `/scenes/${id}`, target: "_blank", rel: "noreferrer" },
       e("img", { className: "pdc-thumb-sm", loading: "lazy", src: `/scene/${id}/screenshot`,
-        alt: (meta && meta.title) || `Scene ${id}` }));
+        alt: (meta && meta.title) || tr(`Scene ${id}`, `Scène ${id}`) }));
   const iThumb = (id, meta) =>
     e("a", { href: `/images/${id}`, target: "_blank", rel: "noreferrer" },
       e("img", { className: "pdc-thumb-sm", loading: "lazy", src: `/image/${id}/thumbnail`,
         alt: (meta && meta.title) || `Image ${id}` }));
   const sLink = (id, meta) =>
     e("a", { href: `/scenes/${id}`, target: "_blank", rel: "noreferrer", className: "pdc-title",
-      title: (meta && (meta.title || meta.path)) || `Scene ${id}` },
-      (meta && (meta.title || basename(meta.path))) || `Scene ${id}`);
+      title: (meta && (meta.title || meta.path)) || tr(`Scene ${id}`, `Scène ${id}`) },
+      (meta && (meta.title || basename(meta.path))) || tr(`Scene ${id}`, `Scène ${id}`));
   const iLink = (id, meta) =>
     e("a", { href: `/images/${id}`, target: "_blank", rel: "noreferrer", className: "pdc-title",
       title: (meta && meta.title) || `Image ${id}` },
@@ -350,7 +380,7 @@
   // Auto modes (Longest/Newest/Oldest): the keeper sits in the header, cannot
   // be selected, and each row has a Keep override button. Manual mode: NO
   // protected keeper - every file (the longest included) is a selectable row.
-  const bytes = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + " GiB" : (n / 1048576).toFixed(1) + " MiB";
+  const bytes = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + tr(" GiB", " Gio") : (n / 1048576).toFixed(1) + tr(" MiB", " Mio");
   function fileTotals(ids, quality) {
     const files = new Map();
     let missing = 0;
@@ -367,7 +397,7 @@
   }
   function estimate(ids,quality) {
     const {total,missing,count}=fileTotals(ids,quality);
-    return (count ? "≈ " + bytes(total) : "Size unknown") + (missing ? " · incomplete" : "");
+    return (count ? "≈ " + bytes(total) : tr("Size unknown", "Taille inconnue")) + (missing ? tr(" · incomplete", " · estimation partielle") : "");
   }
 
   const defaultFilters = {confidence:"",minutes:"",maxMinutes:"",size:"",maxSize:"",resolution:"",sort:"default"};
@@ -402,26 +432,26 @@
 
   function ReviewFilters({filters,update,total,count,manual}) {
     const field=(key,label,max,step=1)=>e("label",{key},label,
-      e("input",{type:"number",min:0,max,step,value:filters[key],placeholder:"Any",
+      e("input",{type:"number",min:0,max,step,value:filters[key],placeholder:tr("Any", "Sans limite"),
         onChange:ev=>update({...filters,[key]:ev.target.value===""?"":String(Math.min(max,Math.max(0,Number(ev.target.value))))})}));
     return e("section",{className:"pdc-filters"},
-      field("confidence","Min match %",100,1),field("minutes","Min minutes",999999,.1),field("maxMinutes","Max minutes",999999,.1),
-      field("size","Min GiB",999999,.01),field("maxSize","Max GiB",999999,.01),
-      e("label",null,"Min resolution",e("select",{value:filters.resolution,onChange:ev=>update({...filters,resolution:ev.target.value})},
-        e("option",{value:""},"Any"),[480,720,1080,1440,2160,4320].map(n=>e("option",{key:n,value:n},n+"p")))),
-      e("label",null,"Savings",e("select",{disabled:manual,value:manual?"default":filters.sort,onChange:ev=>update({...filters,sort:ev.target.value})},
-        e("option",{value:"default"},"Group order"),e("option",{value:"desc"},"Largest first"),e("option",{value:"asc"},"Smallest first"))),
-      e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>update(defaultFilters)},"Reset filters"),
-      e("small",null,count+" / "+total+" groups · Filters keep the entire group when one matching video meets the criteria."));
+      field("confidence",tr("Min match %", "Similarité min. (%)"),100,1),field("minutes",tr("Min minutes", "Minutes min."),999999,.1),field("maxMinutes",tr("Max minutes", "Minutes max."),999999,.1),
+      field("size",tr("Min GiB", "Gio min."),999999,.01),field("maxSize",tr("Max GiB", "Gio max."),999999,.01),
+      e("label",null,tr("Min resolution", "Résolution min."),e("select",{value:filters.resolution,onChange:ev=>update({...filters,resolution:ev.target.value})},
+        e("option",{value:""},tr("Any", "Toutes")),[480,720,1080,1440,2160,4320].map(n=>e("option",{key:n,value:n},n+"p")))),
+      e("label",null,tr("Savings", "Espace récupérable"),e("select",{disabled:manual,value:manual?"default":filters.sort,onChange:ev=>update({...filters,sort:ev.target.value})},
+        e("option",{value:"default"},tr("Group order", "Ordre des groupes")),e("option",{value:"desc"},tr("Largest first", "Du plus grand au plus petit")),e("option",{value:"asc"},tr("Smallest first", "Du plus petit au plus grand")))),
+      e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>update(defaultFilters)},tr("Reset filters", "Réinitialiser les filtres")),
+      e("small",null,count+" / "+total+tr(" groups · Filters keep the entire group when one matching video meets the criteria.", " groupes · Le groupe entier reste visible si une vidéo répond aux critères.")));
   }
 
   function ReviewDialog({title,close,children}) {
     const ref=React.useRef(null);
     React.useEffect(()=>{ref.current.showModal();},[]);
     return e("dialog",{ref,className:"pdc-review",onCancel:close,"aria-label":title},
-      e("div",{className:"pdc-vhead"},e("strong",null,title),e(Button,{size:"sm",variant:"outline-light",onClick:close},"Close")),children);
+      e("div",{className:"pdc-vhead"},e("strong",null,title),e(Button,{size:"sm",variant:"outline-light",onClick:close},tr("Close", "Fermer"))),children);
   }
-  const fieldLabels={title:"Title",date:"Date",details:"Details",rating100:"Rating / 100",studio_id:"Studio",tag_ids:"Tags",performer_ids:"Performers",urls:"URLs"};
+  const fieldLabels = () => ({title:tr("Title", "Titre"),date:"Date",details:tr("Details", "Description"),rating100:tr("Rating / 100", "Note sur 100"),studio_id:"Studio",tag_ids:tr("Tags", "Étiquettes"),performer_ids:tr("Performers", "Artistes"),urls:tr("URLs", "URL")});
   const valueText=v=>Array.isArray(v)?v.join(", ")||"—":v??"—";
   function RemovalReview({trash,rows,quality,close,submit,locked,client}) {
     const [checked,setChecked]=React.useState(()=>new Set(rows.map(x=>x.id)));
@@ -441,56 +471,56 @@
       return ()=>{active=false;};
     },[]);
     const warning=({id,keep})=>{
-      if(!keep)return "Manual mode · No protected copy";
+      if(!keep)return tr("Manual mode · No protected copy", "Mode manuel · Aucune copie protégée");
       const a=info[id],b=info[keep];
-      if(!a||!b)return "Metadata not verified";
+      if(!a||!b)return tr("Metadata not verified", "Métadonnées non vérifiées");
       const diff=["title","details","date","rating100"].filter(k=>a[k]!=null&&a[k]!==""&&a[k]!==b[k]);
       if(a.studio&&a.studio.id!==b.studio?.id)diff.push("studio");
       for(const k of ["tags","performers","urls"])
         if((a[k]||[]).some(x=>!(b[k]||[]).some(y=>(x.id??x)===(y.id??y))))diff.push(k);
-      return diff.length?"Missing or different on kept copy: "+diff.join(", "):"";
+      return diff.length?tr("Missing or different on kept copy: ", "Données absentes ou différentes sur la copie conservée : ")+diff.map(k=>fieldLabels()[({studio:"studio_id",tags:"tag_ids",performers:"performer_ids"})[k]||k]||k).join(", "):"";
     };
-    return e(ReviewDialog,{title:trash?"Move to temporary trash":"Review permanent deletion",close},
-      e("p",null,trash?"Files stay in DupChecker trash until you empty it. Stash entries and metadata are removed. Restore returns files only.":"Checked scenes and their files will be permanently deleted from disk. Metadata is not transferred."),
+    return e(ReviewDialog,{title:trash?tr("Move to temporary trash", "Déplacer vers la corbeille temporaire"):tr("Review permanent deletion", "Vérifier la suppression définitive"),close},
+      e("p",null,trash?tr("Files stay in DupChecker trash until you empty it. Stash entries and metadata are removed. Restore returns files only.", "Les fichiers restent dans la corbeille de DupChecker tant que vous ne la videz pas. Les fiches et métadonnées Stash seront supprimées. Seuls les fichiers pourront être restaurés."):tr("Checked scenes and their files will be permanently deleted from disk. Metadata is not transferred.", "Les scènes cochées et leurs fichiers seront définitivement supprimés du disque. Les métadonnées ne seront pas transférées.")),
       rows.map(row=>e("div",{className:"pdc-removal",key:row.id},
-        e("input",{type:"checkbox","aria-label":"Delete #"+row.id,checked:checked.has(row.id),onChange:()=>{
+        e("input",{type:"checkbox","aria-label":tr("Delete #", "Supprimer #")+row.id,checked:checked.has(row.id),onChange:()=>{
           const n=new Set(checked); n.has(row.id)?n.delete(row.id):n.add(row.id);setChecked(n);
         }}),sThumb(row.id,row.meta),
         e("div",null,e("strong",null,"#"+row.id+" · "+estimate([row.id],quality)),
-          e("div",null,row.meta?.path||row.meta?.title||"Path unavailable"),
-          row.keep && e("div",{className:"text-success"},"Keep #"+row.keep+" · "+row.keptName),
+          e("div",null,row.meta?.path||row.meta?.title||tr("Path unavailable", "Chemin indisponible")),
+          row.keep && e("div",{className:"text-success"},tr("Keep #", "Conserver #")+row.keep+" · "+row.keptName),
           e("div",{className:"text-warning"},warning(row))))),
       e("div",{className:"pdc-vhead pdc-confirm"},
-        e("strong",null,checked.size+" selected · "+estimate([...checked],quality)),
-        e(Button,{variant:"danger",disabled:locked||!checked.size,onClick:()=>submit([...checked])},(trash?"Move to trash (":"Delete permanently (")+checked.size+")")));
+        e("strong",null,checked.size+tr(" selected · ", " dans la sélection · ")+estimate([...checked],quality)),
+        e(Button,{variant:"danger",disabled:locked||!checked.size,onClick:()=>submit([...checked])},(trash?tr("Move to trash (", "Mettre à la corbeille ("):tr("Delete permanently (", "Supprimer définitivement ("))+checked.size+")")));
   }
 
   function MergeDialog({plan,close,apply,busy,error,blocked}) {
     const [fields,setFields]=React.useState([]);
-    return e(ReviewDialog,{title:"Merge #"+plan.a+" → #"+plan.b,close},
-      e("p",null,"Check only the changes you want. Lists keep existing entries. Files are never renamed."),
-      !plan.changes.length && e("p",null,"No additional metadata available."),
+    return e(ReviewDialog,{title:tr("Merge #", "Fusionner #")+plan.a+" → #"+plan.b,close},
+      e("p",null,tr("Check only the changes you want. Lists keep existing entries. Files are never renamed.", "Cochez les modifications à appliquer. Les listes conservent les entrées existantes. Les fichiers gardent leur nom.")),
+      !plan.changes.length && e("p",null,tr("No additional metadata available.", "Aucune métadonnée supplémentaire.")),
       plan.changes.length>0 && e("div",{className:"pdc-diff"},
-        e("strong",null,"Field"),e("strong",null,"Current"),e("strong",null,"Proposed"),
+        e("strong",null,tr("Field", "Champ")),e("strong",null,tr("Current", "Valeur actuelle")),e("strong",null,tr("Proposed", "Proposition")),
         plan.changes.map(x=>e(React.Fragment,{key:x.field},
-          e("label",null,e("input",{type:"checkbox",checked:fields.includes(x.field),onChange:ev=>setFields(ev.target.checked?[...fields,x.field]:fields.filter(k=>k!==x.field))})," ",fieldLabels[x.field]),
+          e("label",null,e("input",{type:"checkbox",checked:fields.includes(x.field),onChange:ev=>setFields(ev.target.checked?[...fields,x.field]:fields.filter(k=>k!==x.field))})," ",fieldLabels()[x.field]),
           e("span",null,valueText(x.before)),e("span",null,valueText(x.after))))),
-      blocked && e("p",null,"Preview only · Changes are disabled in the sample and during scans."),
+      blocked && e("p",null,tr("Preview only · Changes are disabled in the sample and during scans.", "Aperçu seul · Modifications désactivées sur l’échantillon et pendant l’analyse.")),
       error && e("p",{role:"alert"},error),
-      e(Button,{disabled:blocked||busy||!fields.length,onClick:()=>apply(fields)},"Apply selected ("+fields.length+")"));
+      e(Button,{disabled:blocked||busy||!fields.length,onClick:()=>apply(fields)},tr("Apply selected (", "Appliquer la sélection (")+fields.length+")"));
   }
   function HistoryDialog({data,close,restore,next,busy,locked}) {
-    const labels={trash_file:"File moved to trash",ignore_media:"Media ignored",restore_media:"Media restored",keep:"Keep picked",ignore:"Ignored",restore:"Restored",merge:"Merged",delete_file:"File deleted",remove_scene:"Scene removed"};
-    return e(ReviewDialog,{title:"Review history",close},
-      e("h5",null,"Ignored pairs · "+data.ignored.length),
+    const labels={trash_file:tr("File moved to trash", "Fichier mis à la corbeille"),ignore_media:tr("Media ignored", "Média ignoré"),restore_media:tr("Media restored", "Média réintégré"),keep:tr("Keep picked", "Copie choisie"),ignore:tr("Ignored", "Paire ignorée"),restore:tr("Restored", "Paire rétablie"),merge:tr("Merged", "Fusion effectuée"),delete_file:tr("File deleted", "Fichier supprimé"),remove_scene:tr("Scene removed", "Scène retirée")};
+    return e(ReviewDialog,{title:tr("Review history", "Historique du tri"),close},
+      e("h5",null,tr("Ignored pairs · ", "Paires ignorées · ")+data.ignored.length),
       data.ignored.map(([a,b])=>e("div",{className:"pdc-event",key:a+"-"+b},
-        e("span",null,"#"+a+" ↔ #"+b),e(Button,{size:"sm",disabled:busy||locked,onClick:()=>restore(a,b)},"Restore"))),
-      e("h5",null,"Decisions"),
-      !data.events.length && e("p",null,"No decisions recorded yet."),
+        e("span",null,"#"+a+" ↔ #"+b),e(Button,{size:"sm",disabled:busy||locked,onClick:()=>restore(a,b)},tr("Restore", "Rétablir")))),
+      e("h5",null,tr("Decisions", "Décisions")),
+      !data.events.length && e("p",null,tr("No decisions recorded yet.", "Aucune décision enregistrée.")),
       data.events.map(ev=>e("div",{key:ev.id,className:"pdc-event"},
-        e("time",null,new Date(ev.at*1000).toLocaleString()),
-        e("span",null,labels[ev.kind]||ev.kind," #"+ev.a,ev.b!=null?" → #"+ev.b:"",ev.fields.length?" · "+ev.fields.map(k=>fieldLabels[k]||k).join(", "):""))),
-      data.more && e(Button,{onClick:()=>next(data.events[data.events.length-1].id),disabled:busy},"Older decisions"));
+        e("time",null,new Date(ev.at*1000).toLocaleString(locale())),
+        e("span",null,labels[ev.kind]||ev.kind," #"+ev.a,ev.b!=null?" → #"+ev.b:"",ev.fields.length?" · "+ev.fields.map(k=>fieldLabels()[k]||k).join(", "):""))),
+      data.more && e(Button,{onClick:()=>next(data.events[data.events.length-1].id),disabled:busy},tr("Older decisions", "Décisions plus anciennes")));
   }
 
   function QualityRow({items,quality,id}) {
@@ -504,7 +534,7 @@
       if (values.some(v=>!v) || Math.max(...values)===Math.min(...values)) return null;
       return mine[key]===Math.max(...values)?e("span",null,title):null;
     };
-    return e("div",{className:"pdc-quality"},badge("pixels","Most pixels"),badge("br","Highest bitrate"),badge("duration","Longest"));
+    return e("div",{className:"pdc-quality"},badge("pixels",tr("Most pixels", "Plus de pixels")),badge("br",tr("Highest bitrate", "Débit le plus élevé")),badge("duration",tr("Longest", "La plus longue")));
   }
 
   // Pair offsets stay in real seconds. Three-way playback needs a time
@@ -518,7 +548,7 @@
       }).filter(r=>r.span>0);
       if(!runs.length) continue;
       const ids=[edge.a,edge.b];
-      options.push({ids,runs,label:edge.level});
+      options.push({ids,runs,label:tr(edge.level,LEVELS()[edge.level]?.label||edge.level)});
       for(let i=0;i<2;i++) {
         const list=byRef.get(ids[i])||[];
         list.push({id:ids[1-i],runs:runs.filter(r=>!r.uneven).map(r=>({ref:r.start[i],offset:r.start[1-i]-r.start[i],span:r.span}))});
@@ -537,7 +567,7 @@
         if(!runs.length) continue;
         runs.sort((x,y)=>y.span-x.span);
         if(!triples.has(key)||runs[0].span>triples.get(key).runs[0].span)
-          triples.set(key,{ids,runs,label:"3 videos · estimated"});
+          triples.set(key,{ids,runs,label:tr("3 videos · estimated", "3 vidéos · estimation")});
       }
     }
     return options.concat([...triples.values()]);
@@ -576,7 +606,7 @@
         await Promise.all(ids.map((id,i)=>videos.current[i].play()));
         if(token===epoch.current)setPlaying(true);
       } catch(_) {
-        if(token===epoch.current){pause();setError("Playback failed. Open the sources in Stash.");}
+        if(token===epoch.current){pause();setError(tr("Playback failed. Open the sources in Stash.", "Échec de lecture. Ouvrez les sources dans Stash."));}
       }
     };
     const tick=()=>{
@@ -599,20 +629,20 @@
       if(ev.key===" "){ev.preventDefault();playing?pause():play();}
       if(["ArrowLeft","ArrowRight"].includes(ev.key)){ev.preventDefault();seek(pos+(ev.key==="ArrowLeft"?-5:5));}
     };
-    return e("dialog",{className:"pdc-compare",ref:dialog,onCancel:close,onKeyDown:keys,"aria-label":"Compare videos"},
+    return e("dialog",{className:"pdc-compare",ref:dialog,onCancel:close,onKeyDown:keys,"aria-label":tr("Compare videos", "Comparer les vidéos")},
       e("div",{className:"pdc-vhead"},
-        e("select",{"aria-label":"Pair",value:pair,onChange:ev=>changePair(+ev.target.value)},
+        e("select",{"aria-label":tr("Pair", "Paire"),value:pair,onChange:ev=>changePair(+ev.target.value)},
           options.map((o,i)=>e("option",{key:i,value:i},o.ids.map(id=>"#"+id).join(" ↔ ")+" · "+o.label))),
         e("select",{"aria-label":"Passage",value:part,onChange:ev=>passage(+ev.target.value)},
           runs.map((x,i)=>e("option",{key:i,value:i},"Passage "+(i+1)+" · "+x.start.map(fmtTime).join(" / ")))),
-        triple>=0&&e(Button,{size:"sm",onClick:()=>changePair(ids.length===3?0:triple)},ids.length===3?"Back to pair":"Compare three"),
-        e(Button,{onClick:close},"Close")),
-      ids.length===3 && e("p",null,"Estimated alignment using overlapping matches on #"+ids[0]+". Check visually."),
-      run.uneven && e("p",null,"Different matched lengths. Playback limited to the shorter range."),
+        triple>=0&&e(Button,{size:"sm",onClick:()=>changePair(ids.length===3?0:triple)},ids.length===3?tr("Back to pair", "Revenir à deux vidéos"):tr("Compare three", "Comparer les trois")),
+        e(Button,{onClick:close},tr("Close", "Fermer"))),
+      ids.length===3 && e("p",null,tr("Estimated alignment using overlapping matches on #", "Alignement estimé à partir des passages communs de la scène #")+ids[0]+tr(". Check visually.", ". Vérifiez visuellement.")),
+      run.uneven && e("p",null,tr("Different matched lengths. Playback limited to the shorter range.", "Les passages ont des durées différentes. Lecture limitée au plus court.")),
       e("div",{className:"pdc-players"+(ids.length===3?" pdc-three":"")},ids.map((id,i)=>e("div",{key:pair+"-"+id},
         e("video",{ref:v=>{videos.current[i]=v;},src:"/scene/"+id+"/stream",muted:!!i,playsInline:true,preload:"metadata",
           onLoadedMetadata:()=>setReady(v=>v|(1<<i)),onEnded:pause,
-          onError:()=>{pause();setError("Stream unavailable. Open the sources in Stash.");}}),
+          onError:()=>{pause();setError(tr("Stream unavailable. Open the sources in Stash.", "Flux indisponible. Ouvrez les sources dans Stash."));}}),
         e("a",{href:"/scenes/"+id,target:"_blank",rel:"noreferrer"},"#"+id+" · "+fmtTime(run.start[i]+pos))))),
       e("div",{className:"pdc-tracks"},ids.map((id,i)=>{
         const duration=items.find(m=>m.scene_id===id)?.meta?.duration||Math.max(...runs.map(x=>x.start[i]+x.span),1);
@@ -620,16 +650,16 @@
         return e("div",{className:"pdc-track",key:id},e("span",null,"#"+id),
           e("div",{className:"pdc-rail"},runs.map((x,n)=>e("button",{key:n,type:"button",
             title:"Passage "+(n+1)+" · "+fmtTime(x.start[i])+" – "+fmtTime(x.start[i]+x.span),
-            "aria-label":"Scene "+id+" passage "+(n+1),"aria-pressed":n===part,
+            "aria-label":tr("Scene ", "Scène ")+id+" passage "+(n+1),"aria-pressed":n===part,
             style:{left:pct(x.start[i]),width:pct(x.span)},onClick:()=>passage(n)})),
             e("i",{style:{left:pct(run.start[i]+pos)}})),e("span",null,fmtTime(duration)));
       })),
       error&&e("p",{role:"alert"},error),
       e("div",{className:"pdc-vhead"},
-        e(Button,{disabled:!loaded||!!error,onClick:playing?pause:play},(playing?"Pause ":"Play ")+(ids.length===3?"all":"both")),
-        e("input",{type:"range","aria-label":"Shared position",min:0,max:span,step:.05,value:pos,disabled:!loaded,style:{flex:1},onChange:ev=>seek(+ev.target.value)}),
+        e(Button,{disabled:!loaded||!!error,onClick:playing?pause:play},tr((playing?"Pause ":"Play ")+(ids.length===3?"all":"both"),playing?"Tout mettre en pause":"Tout lire")),
+        e("input",{type:"range","aria-label":tr("Shared position", "Position commune"),min:0,max:span,step:.05,value:pos,disabled:!loaded,style:{flex:1},onChange:ev=>seek(+ev.target.value)}),
         fmtTime(pos)+" / "+fmtTime(span)),
-      e("small",null,"Choose a colored passage · Space play/pause · ← → 5 s · Esc close"));
+      e("small",null,tr("Choose a colored passage · Space play/pause · ← → 5 s · Esc close", "Choisissez un passage coloré · Espace lecture/pause · ← → 5 s · Échap fermer")));
   }
 
   function suggestion(items,quality) {
@@ -641,10 +671,10 @@
     if(pool.length>1&&pool.some(m=>!pixels(m)))return null;
     pool.sort((a,b)=>pixels(b)-pixels(a)||bitrate(b)-bitrate(a)||b.meta.duration-a.meta.duration);
     const [top,next]=pool;
-    let reason="Longest by more than the tolerance";
+    let reason=tr("Longest by more than the tolerance", "Durée supérieure à la marge de tolérance");
     if(next){
-      if(pixels(top)>pixels(next))reason="Similar length · most pixels";
-      else if(bitrate(next)&&bitrate(top)>bitrate(next))reason="Similar length and resolution · highest bitrate";
+      if(pixels(top)>pixels(next))reason=tr("Similar length · most pixels", "Durée similaire · plus de pixels");
+      else if(bitrate(next)&&bitrate(top)>bitrate(next))reason=tr("Similar length and resolution · highest bitrate", "Durée et résolution similaires · débit supérieur");
       else return null;
     }
     return {id:top.scene_id,reason};
@@ -652,11 +682,11 @@
 
   function SampleRemoval({ids,groups,quality,close,simulate}) {
     const byId=new Map(groups.flatMap(membersOf).map(m=>[m.scene_id,m]));
-    return e(ReviewDialog,{title:"Simulate removal",close},
-      e("p",null,"Test only. No scene, file or metadata will be changed. The simulated removal lasts until you undo it or reload."),
+    return e(ReviewDialog,{title:tr("Simulate removal", "Simuler la suppression"),close},
+      e("p",null,tr("Test only. No scene, file or metadata will be changed. The simulated removal lasts until you undo it or reload.", "Test uniquement. Aucun fichier, aucune scène ni métadonnée ne sera modifié. Annulez ou rechargez pour rétablir la liste.")),
       ids.map(id=>e("div",{key:id,className:"pdc-event"},e("span",null,"#"+id+" · ",sLink(id,byId.get(id)?.meta)),estimate([id],quality))),
-      e("p",null,"Estimated size · "+estimate(ids,quality)),
-      e(Button,{onClick:simulate},"Simulate "+ids.length+" removal"+(ids.length>1?"s":"")));
+      e("p",null,tr("Estimated size · ", "Taille estimée · ")+estimate(ids,quality)),
+      e(Button,{onClick:simulate},tr("Simulate ", "Simuler ")+ids.length+tr(" removal", " suppression(s)")+(ids.length>1?"s":"")));
   }
 
   function DecodeProgress({data}) {
@@ -709,38 +739,38 @@
     const tip=suggestion(items,quality);
     return e("section",{className:"pdc-cluster pdc-video-group",tabIndex:0},
       e("div",{className:"pdc-vhead"},
-        e("strong",null,items.length+" files · "+edges.length+" matched pairs"),
-        !manual && e("span",{title:"Logical sizes of non-kept files. Actual free space may differ."},
-          "Potential savings " + estimate(rows.map(m=>m.scene_id),quality)),
-        e(Button,{size:"sm",className:"pdc-open-compare",disabled:!edges.length,onClick:()=>setCompare(edges)},"Compare"),
-        !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,onClick:()=>onBlock(items.map(x=>x.scene_id))},"Ignore group"),
-        !sampleMode && !manual && e(Button,{size:"sm",variant:"outline-danger",disabled:locked,onClick:()=>onRemove(rows.map(x=>x.scene_id))},"Delete "+rows.length+" duplicate"+(rows.length===1?"":"s")),
-        e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:"Select all",onChange:()=>onAll(cluster,!all,keeperId)})),
+        e("strong",null,items.length+tr(" files · ", " fichiers · ")+edges.length+tr(" matched pairs", " paires correspondantes")),
+        !manual && e("span",{title:tr("Logical sizes of non-kept files. Actual free space may differ.", "Taille logique des fichiers non conservés. L’espace réellement libéré peut différer.")},
+          tr("Potential savings ", "Gain potentiel ") + estimate(rows.map(m=>m.scene_id),quality)),
+        e(Button,{size:"sm",className:"pdc-open-compare",disabled:!edges.length,onClick:()=>setCompare(edges)},tr("Compare", "Comparer")),
+        !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,onClick:()=>onBlock(items.map(x=>x.scene_id))},tr("Ignore group", "Ignorer le groupe")),
+        !sampleMode && !manual && e(Button,{size:"sm",variant:"outline-danger",disabled:locked,onClick:()=>onRemove(rows.map(x=>x.scene_id))},tr("Delete ", "Supprimer ")+rows.length+tr(" duplicate", " doublon")+(rows.length===1?"":"s")),
+        e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:tr("Select all", "Tout sélectionner"),onChange:()=>onAll(cluster,!all,keeperId)})),
       tip && e("div",{className:"pdc-tip"},
-        e("span",null,"Suggested #"+tip.id+" · "+tip.reason),
-        !manual && tip.id!==keeperId && e(Button,{size:"sm",disabled:locked||busy,onClick:()=>onSetKeeper(parent.scene_id,tip.id)},"Keep suggestion")),
+        e("span",null,tr("Suggested #", "Suggestion #")+tip.id+" · "+tip.reason),
+        !manual && tip.id!==keeperId && e(Button,{size:"sm",disabled:locked||busy,onClick:()=>onSetKeeper(parent.scene_id,tip.id)},tr("Keep suggestion", "Conserver la suggestion"))),
       e("details",{className:"pdc-pairlist"},
-        e("summary",null,"Ignore a match · Choose a pair"),
+        e("summary",null,tr("Ignore a match · Choose a pair", "Ignorer une correspondance · Choisir une paire")),
         (cluster.edges||[]).map(edge=>e("div",{key:edge.a+"-"+edge.b,className:"pdc-event"},
-          e("span",null,"#"+edge.a+" ↔ #"+edge.b+" · "+edge.level,edge.confidence!=null?" · "+Math.round(edge.confidence*100)+"%":""),
-          e(Button,{variant:"outline-warning",size:"sm",disabled:locked||busy,onClick:()=>onIgnore(edge.a,edge.b)},"Ignore pair")))),
+          e("span",null,"#"+edge.a+" ↔ #"+edge.b+" · "+tr(edge.level,LEVELS()[edge.level]?.label||edge.level),edge.confidence!=null?" · "+Math.round(edge.confidence*100)+"%":""),
+          e(Button,{variant:"outline-warning",size:"sm",disabled:locked||busy,onClick:()=>onIgnore(edge.a,edge.b)},tr("Ignore pair", "Ignorer la paire"))))),
       compare && e(Compare,{edges:compare,items,close:()=>setCompare(null)}),
       e("div",{className:"pdc-grid"},items.map(m=>{
         const id=m.scene_id, keep=id===keeperId, q=quality[id], meta=m.meta||{};
-        const match=m.level ? LEVELS[m.level].label + " · " + Math.round(100*m.confidence)+"%" : "Longest";
+        const match=m.level ? LEVELS()[m.level].label + " · " + Math.round(100*m.confidence)+"%" : tr("Longest", "La plus longue");
         return e("article",{className:"pdc-tile"+(keep?" is-keep":selected.has(id)?" is-picked":""),key:id},
           e("div",{className:"pdc-tag"},keep?keepLabel:match),
           sThumb(id,meta),sLink(id,meta),e("small",null,"#"+id),
           e(QualityRow,{items,quality,id}),
-          e("div",null,[meta.duration?fmtTime(meta.duration):null,qLabel(q),q&&q.br?(q.br/1e6).toFixed(1)+" Mbps":null].filter(Boolean).join(" · ")),
+          e("div",null,[meta.duration?fmtTime(meta.duration):null,qLabel(q),q&&q.br?(q.br/1e6).toFixed(1)+tr(" Mbps", " Mbit/s"):null].filter(Boolean).join(" · ")),
           e("div",null,estimate([id],quality),dates[id]?" · "+fmtDate(dates[id]):""),
-          e("div",null,keep?match:m.coverage_b!=null?Math.round(m.coverage_b*100)+"% matched":"Reference"),
+          e("div",null,keep?match:m.coverage_b!=null?Math.round(m.coverage_b*100)+tr("% matched", "% de similarité"):tr("Reference", "Référence")),
           e("div",{className:"pdc-vhead"},
-            !manual && e(Button,{size:"sm",className:"pdc-pick",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?"Kept":"Keep"),
-            !manual && e(Button,{size:"sm",variant:"outline-info",title:"Preview selected fields without renaming",disabled:keep||busy,onClick:()=>onTransfer(id,keeperId)},"Merge"),
-            !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,title:"Hide only current matches for this video. Restore pairs in History.",onClick:()=>onLocalIgnore(cluster,id)},"Ignore in this group"),
-            !sampleMode && e(Button,{size:"sm",variant:"outline-danger",disabled:locked||keep,onClick:()=>onRemove([id])},"Delete file"),
-            e(Form.Check,{type:"checkbox",label:"Select",disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
+            !manual && e(Button,{size:"sm",className:"pdc-pick",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?tr("Kept", "Conservée"):tr("Keep", "Conserver")),
+            !manual && e(Button,{size:"sm",variant:"outline-info",title:tr("Preview selected fields without renaming", "Vérifier les champs sans renommer le fichier"),disabled:keep||busy,onClick:()=>onTransfer(id,keeperId)},tr("Merge", "Fusionner")),
+            !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,title:tr("Hide only current matches for this video. Restore pairs in History.", "Masquer uniquement les correspondances actuelles de cette vidéo. Rétablir les paires dans l’historique."),onClick:()=>onLocalIgnore(cluster,id)},tr("Ignore in this group", "Ignorer dans ce groupe")),
+            !sampleMode && e(Button,{size:"sm",variant:"outline-danger",disabled:locked||keep,onClick:()=>onRemove([id])},tr("Delete file", "Supprimer le fichier")),
+            e(Form.Check,{type:"checkbox",label:tr("Select", "Sélectionner"),disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
       })));
   };
 
@@ -769,23 +799,29 @@
                 ? e(Badge, { variant: "success", bg: "success" }, "KEEP")
                 : e(React.Fragment, null,
                     e(Form.Check, { type: "checkbox", checked: selected.has(it.id),
-                      onChange: () => onToggle(it.id), className: "pdc-check", title: "select for delete" }),
+                      onChange: () => onToggle(it.id), className: "pdc-check", title: tr("select for delete", "Sélectionner pour suppression") }),
                     manual ? null : e(Button, { size: "sm", variant: "outline-success", className: "pdc-keepbtn",
-                      onClick: () => onSetKeeper(ckey, it.id), title: "keep this one instead" }, "Keep")),
-              it.d === 0 ? e(Badge, { variant: "danger", bg: "danger", title: "identical phash" }, "exact") : null,
+                      onClick: () => onSetKeeper(ckey, it.id), title: tr("keep this one instead", "Conserver cette image à la place") }, tr("Keep", "Conserver"))),
+              it.d === 0 ? e(Badge, { variant: "danger", bg: "danger", title: tr("identical phash", "Empreinte identique") }, "exact") : null,
               e("span", { className: "pdc-px" }, px(it.meta))));
         })),
       e("div", { className: "pdc-cluster-foot" },
         manual
-          ? e("span", { className: "pdc-count" }, `${items.length} files - free selection`)
+          ? e("span", { className: "pdc-count" }, tr(`${items.length} files - free selection`, `${items.length} fichiers · sélection libre`))
           : e(React.Fragment, null,
-              e("span", { className: "pdc-count" }, `${dupCount} duplicate${dupCount === 1 ? "" : "s"} - keeping #${keeper}`),
+              e("span", { className: "pdc-count" }, tr(`${dupCount} duplicate${dupCount === 1 ? "" : "s"} - keeping #${keeper}`, `${dupCount} doublon${dupCount===1?"":"s"} · conserver #${keeper}`)),
               e(Button, { size: "sm", variant: "danger", disabled: busy, onClick: () => onDeleteCluster(ckey) },
-                `Delete ${dupCount} dup${dupCount === 1 ? "" : "s"}`))));
+                tr(`Delete ${dupCount} dup${dupCount === 1 ? "" : "s"}`, `Supprimer ${dupCount} doublon${dupCount===1?"":"s"}`)))));
   };
 
   // ---- main page --------------------------------------------------------- //
   const PartialDupPage = () => {
+    const [lang,setLang] = React.useState(language);
+    const changeLanguage = ev => {
+      language = ev.target.value==="fr" ? "fr" : "en";
+      try { window.localStorage.setItem(LANG_KEY,language); } catch {}
+      setLang(language);
+    };
     const client = useApolloClient();
     const [media, setMedia] = React.useState("video");   // 'video' | 'image'
     const [vClusters, setVClusters] = React.useState([]);
@@ -827,7 +863,7 @@
     const [showSettings, setShowSettings] = React.useState(false);
     const [cfg, setCfg] = React.useState(null);        // full backend config
     const [draft, setDraft] = React.useState(() => ({})); // unsaved field edits
-    const [cfgMsg, setCfgMsg] = React.useState(null);  // transient "Saved" note
+    const [cfgMsg, setCfgMsg] = React.useState(null);  // transient tr("Saved", "Enregistré") note
     const [navPref, setNavPref] = React.useState(getNavPrefLocal);
     const [jobId, setJobId] = React.useState(null);  // Stash Job Queue id of our running task, if known
     const [visibleCount, setVisibleCount] = React.useState(CLUSTERS_PAGE_SIZE); // groups rendered so far
@@ -885,7 +921,7 @@
     const loadImage = React.useCallback(async (matchKey) => {
       try {
         const mk = matchKey || iMatchRef.current;
-        const mode = IMATCH_MODES.find((m) => m.key === mk);
+        const mode = IMATCH_MODES().find((m) => m.key === mk);
         const args = mode && mode.md != null ? { max_distance: mode.md } : {};
         const r = await run("image_clusters", args);
         if (!aliveRef.current) return;
@@ -965,7 +1001,7 @@
       } catch (ex) { setErr(ex.message || String(ex)); }
     };
     const cancelScan = async () => {
-      if (!window.confirm("Cancel the running scan? Progress made so far (indexed scenes/images) is kept.")) return;
+      if (!window.confirm(tr("Cancel the running scan? Progress made so far (indexed scenes/images) is kept.", "Annuler l’analyse en cours ? Les scènes et images déjà indexées seront conservées."))) return;
       setErr(null);
       try {
         let jid = jobId;
@@ -978,7 +1014,7 @@
           const j = jobs.find((x) => x.status === "RUNNING" && (x.description || "").includes(name));
           jid = j && j.id;
         }
-        if (!jid) { setErr("Could not find the running job - cancel it from Stash's own Job Queue instead."); return; }
+        if (!jid) { setErr(tr("Could not find the running job - cancel it from Stash's own Job Queue instead.", "Tâche introuvable. Annulez-la dans la file de tâches de Stash.")); return; }
         await client.mutate({ mutation: STOP_JOB, variables: { jobId: jid } });
         setJobId(null);
       } catch (ex) { setErr(ex.message || String(ex)); }
@@ -1006,7 +1042,7 @@
 
     const saveSettings = async () => {
       const updates = {};
-      for (const f of CFG_FIELDS) {
+      for (const f of CFG_FIELDS()) {
         if (!(f.k in draft)) continue;
         let v = draft[f.k];
         if (f.type === "number") { v = parseFloat(v); if (isNaN(v)) continue; }
@@ -1015,21 +1051,21 @@
         if (f.max != null && v > f.max) v = f.max;
         updates[f.k] = v;
       }
-      if (!Object.keys(updates).length) { setCfgMsg("Nothing to save"); return; }
+      if (!Object.keys(updates).length) { setCfgMsg(tr("Nothing to save", "Aucun changement")); return; }
       setErr(null);
       try {
         const c = await run("set_config", { config: updates });
         applyConfig(c); setDraft({});
-        setCfgMsg("Saved - applies to the next scan");
+        setCfgMsg(tr("Saved - applies to the next scan", "Enregistré pour la prochaine analyse"));
       } catch (ex) { setErr(ex.message || String(ex)); }
     };
     const resetSettings = async () => {
-      if (!window.confirm("Reset ALL plugin settings to their defaults?")) return;
+      if (!window.confirm(tr("Reset ALL plugin settings to their defaults?", "Rétablir TOUS les réglages par défaut du plugin ?"))) return;
       setErr(null);
       try {
         const c = await run("reset_config");
         applyConfig(c); setDraft({});
-        setCfgMsg("Defaults restored");
+        setCfgMsg(tr("Defaults restored", "Réglages par défaut rétablis"));
       } catch (ex) { setErr(ex.message || String(ex)); }
     };
 
@@ -1071,11 +1107,11 @@
       return c.parent.scene_id;
     };
     const keepLabelFor = (c) =>
-      vKeepers[c.parent.scene_id] != null ? "KEEP - your pick"
-        : keepMode === "NEWEST" ? "KEEP - newest"
-        : keepMode === "OLDEST" ? "KEEP - oldest"
-        : keepMode === "BEST" ? "KEEP - best quality"
-        : "KEEP - longest";
+      vKeepers[c.parent.scene_id] != null ? tr("KEEP - your pick", "À CONSERVER · votre choix")
+        : keepMode === "NEWEST" ? tr("KEEP - newest", "À CONSERVER · plus récente")
+        : keepMode === "OLDEST" ? tr("KEEP - oldest", "À CONSERVER · plus ancienne")
+        : keepMode === "BEST" ? tr("KEEP - best quality", "À CONSERVER · meilleure qualité")
+        : tr("KEEP - longest", "À CONSERVER · plus longue");
     // Changing mode re-derives every keeper, so drop manual picks and the
     // selection (an id selected for delete may have just become a keeper).
     const switchKeepMode = (m) => { if(m==="MANUAL") setFilters(f=>({...f,sort:"default"})); setKeepMode(m); setVKeepers({}); setSelected(new Set()); };
@@ -1107,8 +1143,8 @@
     };
     const ignoreInGroup = async (cluster,a) => {
       const peers = [...new Set(cluster.edges.filter(x=>x.a===a||x.b===a).map(x=>x.a===a?x.b:x.a))];
-      if (!peers.length || !window.confirm("Ignore #"+a+" only in this group?\nCurrent matches: "+peers.map(id=>"#"+id).join(", ")+
-        "\nNew matches are still allowed. Restore individual pairs in History. No files will be deleted.")) return;
+      if (!peers.length || !window.confirm(tr("Ignore #", "Ignorer #")+a+tr(" only in this group?\nCurrent matches: ", " uniquement dans ce groupe ?\nCorrespondances actuelles : ")+peers.map(id=>"#"+id).join(", ")+
+        tr("\nNew matches are still allowed. Restore individual pairs in History. No files will be deleted.", "\nLes nouvelles correspondances resteront visibles. Rétablissez les paires dans l’historique. Aucun fichier ne sera supprimé."))) return;
       setBusy(true); setErr(null);
       try {
         await run("review",{kind:"ignore_in_group",a,peers});
@@ -1119,7 +1155,7 @@
       finally {setBusy(false);}
     };
     const decide = async (kind,a,b) => {
-      if (kind==="ignore" && !window.confirm("Ignore this direct match (#"+a+" ↔ #"+b+") in future scans? Restore it from History. Other matching pairs may still link these videos.")) return;
+      if (kind==="ignore" && !window.confirm(tr("Ignore this direct match (#", "Ignorer cette paire (#")+a+" ↔ #"+b+tr(") in future scans? Restore it from History. Other matching pairs may still link these videos.", ") lors des prochaines analyses ? Restauration possible depuis l’historique. D’autres paires peuvent encore relier ces vidéos."))) return;
       setBusy(true);setErr(null);
       try {
         await run("review",{kind,a,b});
@@ -1146,7 +1182,7 @@
     };
 
     const mediaList=async(kind="list",ids=[])=>{
-      if(kind==="block"&&!window.confirm("Ignore "+ids.length+" video(s) in all current and future matches? No files will be deleted. Restore from Ignored media.\n"+ids.map(id=>"#"+id).join(", ")))return;
+      if(kind==="block"&&!window.confirm(tr("Ignore ", "Ignorer ")+ids.length+tr(" video(s) in all current and future matches? No files will be deleted. Restore from Ignored media.\n", " vidéo(s) pour toutes les correspondances actuelles et futures ? Aucun fichier ne sera supprimé. Restauration possible dans Médias ignorés.\n")+ids.map(id=>"#"+id).join(", ")))return;
       setBusy(true);setErr(null);
       try {
         const data=await run("media_list",{kind,scene_ids:ids});
@@ -1164,7 +1200,7 @@
       setBusy(true); setErr(null);
       try {
         const result=await run("trash",{kind,key,token:bin?.token});
-        if(!result?.items) throw Error("Unable to read trash. Refresh the page.");
+        if(!result?.items) throw Error(tr("Unable to read trash. Refresh the page.", "Impossible de lire la corbeille. Actualisez la page."));
         setBin(result);
       } catch(ex) {setBin(null);setErr(ex.message||String(ex));}
       finally {setBusy(false);}
@@ -1183,7 +1219,7 @@
       const ks = new Set(media === "video" ? vClusters.map(keeperOf) : iClusters.map(keeperOfImg));
       ids = ids.filter((id) => !ks.has(id));
       if(media==="video" && (ids.length!==requested.length||removal.some(x=>x.keep!==keeperOf(x.group)))){
-        setRemoval(null);setErr("Selection changed. Review the group again.");return;
+        setRemoval(null);setErr(tr("Selection changed. Review the group again.", "La sélection a changé. Vérifiez à nouveau le groupe."));return;
       }
       if (!ids.length) return;
       if(media==="image"){setImageReview(ids);return;}
@@ -1301,7 +1337,7 @@
     const picked=reviewRows.filter(x=>selected.has(x.id));
     const pickedIds=picked.map(x=>x.id);
     const removeButton=()=>e(Button,{size:"sm",variant:"danger",disabled:!canEdit||!picked.length,
-      onClick:()=>setRemoval(picked)},"Delete selected ("+picked.length+")");
+      onClick:()=>setRemoval(picked)},tr("Delete selected (", "Supprimer la sélection (")+picked.length+")");
     const tabBtn = (k, l) => e(Button, { key: k, size: "sm",
       variant: tab === k ? "primary" : "outline-secondary", className: "pdc-tab",
       onClick: () => { setSelected(new Set()); setTab(k); setVisibleCount(CLUSTERS_PAGE_SIZE); } }, l);
@@ -1310,132 +1346,135 @@
 
     const scan = status || {};
     const counts = (done, total) => (done || 0) + "/" + (total || 0);
-    const step = scan.pause_pending && !scan.paused ? 'Pausing after current operation' : {
-      enumerating: "Reading scene list",
-      fallback: "FFmpeg fallback for scene " + scan.current_scene,
-      indexing: "Indexing " + counts(scan.scenes_done, scan.scenes_total),
-      shortlisting: "Building candidates " + counts(scan.shortlist_done, scan.shortlist_total),
-      matching: "Comparing pairs " + counts(scan.pairs_done, scan.pairs_total),
-      confirming: "Deep confirmation " + counts(scan.confirmed, scan.confirm_total),
-      "img-matching": "Comparing " + scan.images_total + " images",
+    const step = scan.pause_pending && !scan.paused ? tr("Pausing after current operation","Pause après l’opération en cours") : {
+      enumerating: tr("Reading scene list", "Lecture de la liste des scènes"),
+      fallback: tr("FFmpeg fallback for scene ", "Décodage de secours par FFmpeg pour la scène ") + scan.current_scene,
+      indexing: tr("Indexing ", "Indexation ") + counts(scan.scenes_done, scan.scenes_total),
+      shortlisting: tr("Building candidates ", "Présélection ") + counts(scan.shortlist_done, scan.shortlist_total),
+      matching: tr("Comparing pairs ", "Comparaison des paires ") + counts(scan.pairs_done, scan.pairs_total),
+      confirming: tr("Deep confirmation ", "Confirmation vidéo ") + counts(scan.confirmed, scan.confirm_total),
+      "img-matching": tr("Comparing ", "Comparaison de ") + scan.images_total + " images",
     }[scan.phase] || scan.phase;
     const paused = running && scan.paused;
     const progress = paused
       ? e("span", { className:"pdc-paused", role:"status" },
-          scan.external_pause ? "⏸ Paused outside Stash" : "⏸ Paused", " · ", step,
+          scan.external_pause ? tr("⏸ Paused outside Stash", "⏸ En pause hors de Stash") : tr("⏸ Paused", "⏸ En pause"), " · ", step,
           scan.confirm_total ? " (" + (100*(scan.confirmed||0)/scan.confirm_total).toFixed(1) + "%)" : "")
       : running
       ? e("span", { className: "pdc-status" }, e(Spinner, { animation: "border", size: "sm" }), " " + step)
       : scan.phase === "done"
         ? e("span", { className: "pdc-status" }, scan.scope === "images"
-            ? (scan.image_dups || 0) + " image pairs" : (scan.groups || 0) + " video matches" +
-              (scan.confirmation_stop ? " (deep confirmation limit reached)" : ""))
-        : scan.phase === "interrupted" ? "Interrupted. Start again to reuse indexed scenes."
+            ? (scan.image_dups || 0) + tr(" image pairs", " paires d’images") : (scan.groups || 0) + tr(" video matches", " correspondances vidéo") +
+              (scan.confirmation_stop ? tr(" (deep confirmation limit reached)", " (limite de confirmation atteinte)") : ""))
+        : scan.phase === "interrupted" ? tr("Interrupted. Start again to reuse indexed scenes.", "Analyse interrompue. Relancez-la pour réutiliser les scènes indexées.")
         : scan.phase === "error" ? e("span", { className: "pdc-error" }, scan.error)
         : null;
 
     const filterCount=Object.keys(defaultFilters).filter(k=>filters[k]!==defaultFilters[k]).length;
     const trashSwitch=()=>e("label",{className:"pdc-bin-pref"+(trash?"":" text-warning")},
         e("input",{type:"checkbox",checked:trash,disabled:busy||!cfg,onChange:toggleTrash}),
-        trash?"Use temporary trash":"Trash off · permanent deletion");
-    return e("div", { className: "pdc-page" },
+        trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
+    return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.0" : "DupChecker"),
-        sampleMode ? e("p", {className:"pdc-sub"}, "Test sample · Removal is simulated · Stash metadata is read-only · ",
-          e("a",{href:"/partial-duplicates"},"Back to main index")) :
-        e("div",{className:"pdc-media"},mediaBtn("video","Videos"),mediaBtn("image","Images")),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.1" : "DupChecker"),
+        sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
+          e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
+        e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
         e("div",{className:"pdc-tools"},
-          media==="video" && e(Button,{size:"sm",variant:"link",onClick:()=>openHistory()},"History"),
-          !sampleMode && media==="video" && e(Button,{size:"sm",variant:"link",disabled:busy,onClick:()=>mediaList()},"Ignored media"),
-          !sampleMode && e(Button,{size:"sm",variant:trash?"outline-light":"outline-warning",disabled:busy,onClick:()=>trashAction("list")},trash?"Trash":"Trash · off"),
-          !sampleMode && e(Button,{size:"sm",variant:"outline-secondary",disabled:parked,onClick:()=>setShowSettings(v=>!v)}, "Settings"),
-          !sampleMode && e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setShowHelp(v=>!v)},showHelp?"Hide help":"Help"))),
+          e("label",{className:"pdc-language"},tr("Language","Langue"),
+            e("select",{value:lang,onChange:changeLanguage},
+              e("option",{value:"en"},"English"),e("option",{value:"fr"},"Français"))),
+          media==="video" && e(Button,{size:"sm",variant:"link",onClick:()=>openHistory()},tr("History", "Historique")),
+          !sampleMode && media==="video" && e(Button,{size:"sm",variant:"link",disabled:busy,onClick:()=>mediaList()},tr("Ignored media", "Médias ignorés")),
+          !sampleMode && e(Button,{size:"sm",variant:trash?"outline-light":"outline-warning",disabled:busy,onClick:()=>trashAction("list")},trash?tr("Trash", "Corbeille"):tr("Trash · off", "Corbeille · désactivée")),
+          !sampleMode && e(Button,{size:"sm",variant:"outline-secondary",disabled:parked,onClick:()=>setShowSettings(v=>!v)}, tr("Settings", "Réglages")),
+          !sampleMode && e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setShowHelp(v=>!v)},showHelp?tr("Hide help", "Masquer l’aide"):tr("Help", "Aide")))),
       e("div", { className: "pdc-toolbar" },
         !sampleMode && !running && e(Button, { variant: "primary", size:"sm", onClick: startScan },
-          media === "image" ? "Scan images" : "Scan videos"),
-        media === "video" && !running && e(Button,{disabled:pending||busy,onClick:()=>control("reconfirm")},"Confirm only"),
+          media === "image" ? tr("Scan images", "Analyser les images") : tr("Scan videos", "Analyser les vidéos")),
+        media === "video" && !running && e(Button,{disabled:pending||busy,onClick:()=>control("reconfirm")},tr("Confirm only", "Confirmer uniquement")),
         media === "video" && !running && scan.reconfirm && ["interrupted","error"].includes(scan.phase) &&
-          e(Button,{disabled:pending,onClick:()=>control("reconfirm",{resume:true})},"Resume checkpoint"),
-        parked && e(Button,{variant:"success",disabled:pending||busy||selected.size>0,title:"Clear selections or finish review before resuming",onClick:()=>control("reconfirm",{resume:true})},"Resume confirmation"),
+          e(Button,{disabled:pending,onClick:()=>control("reconfirm",{resume:true})},tr("Resume checkpoint", "Reprendre au point enregistré")),
+        parked && e(Button,{variant:"success",disabled:pending||busy||selected.size>0,title:tr("Clear selections or finish review before resuming", "Videz la sélection ou terminez le tri avant de reprendre"),onClick:()=>control("reconfirm",{resume:true})},scan.full_scan && scan.phase!=="confirming"?tr("Resume scan", "Reprendre l’analyse"):tr("Resume confirmation", "Reprendre la confirmation")),
         running && !scan.external_pause && scan.scope === "video" && scan.worker_alive && e(Button,{disabled:pending,
-          onClick:()=>control("pause_video",{paused:!scan.pause_pending})},scan.pause_pending?"Resume":"Pause"),
+          onClick:()=>control("pause_video",{paused:!scan.pause_pending})},scan.pause_pending?tr("Resume", "Reprendre"):"Pause"),
         running && !parked && media==="video" && scan.preview_revision>0 && e(Button,{onClick:()=>setLive(!live)},
-          live?"Back to saved groups":"Preview · "+preview.length+" groups"),
+          live?tr("Back to saved groups", "Retour aux groupes enregistrés"):tr("Preview · ", "Aperçu · ")+preview.length+tr(" groups", " groupes")),
         progress,
         running && jobId && !paused && !scan.reconfirm ? e(Button, { size: "sm", variant: "outline-danger", onClick: cancelScan,
-          title: "Stops the job in Stash's own Job Queue (same as cancelling it from there)" },
-          "Cancel scan") : null,
+          title: tr("Stops the job in Stash's own Job Queue (same as cancelling it from there)", "Arrête la tâche dans la file de Stash") },
+          tr("Cancel scan", "Annuler l’analyse")) : null,
         (status && !parked && status.running && status.worker_alive === false)
-          ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, "Reset stuck scan") : null,
-        parked && e("small",null,selected.size?"Clear or review your selection to resume.":"Checkpoint saved")),
+          ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, tr("Reset stuck scan", "Réinitialiser l’analyse bloquée")) : null,
+        parked && e("small",null,selected.size?tr("Clear or review your selection to resume.", "Videz ou vérifiez la sélection pour reprendre."):scan.error?tr("Saved · ", "Enregistré · ")+scan.error:scan.full_scan?tr("Checkpoint saved · Stash queue released", "Progression enregistrée · File Stash libérée"):tr("Checkpoint saved", "Progression enregistrée"))),
       running && scan.decode && e(DecodeProgress,{data:scan.decode}),
       simulate && e(SampleRemoval,{ids:simulate,groups:vClusters,quality,close:()=>setSimulate(null),simulate:()=>{
         setHidden(new Set([...hidden,...simulate]));setSimulate(null);setSelected(new Set());setVKeepers({});
       }}),
-      bin && e(ReviewDialog,{title:"Temporary trash · "+bin.items.length+" files",close:()=>setBin(null)},
+      bin && e(ReviewDialog,{title:tr("Temporary trash · ", "Corbeille temporaire · ")+bin.items.length+tr(" files", " fichiers"),close:()=>setBin(null)},
         trashSwitch(),
-        running && !parked && e("p",null,"Restore and empty are available when the scan finishes or saves a checkpoint."),
-        e("p",null,bin.items.length?"Restore puts the file back at its original path. Rescan in Stash to import it again. Original metadata is not restored.":"Trash is empty."),
+        running && !parked && e("p",null,tr("Restore and empty are available when the scan finishes or saves a checkpoint.", "Vous pourrez restaurer ou vider la corbeille à la fin de l’analyse ou après enregistrement de la pause.")),
+        e("p",null,bin.items.length?tr("Restore puts the file back at its original path. Rescan in Stash to import it again. Original metadata is not restored.", "La restauration remet le fichier à son emplacement initial. Relancez une analyse dans Stash pour le réimporter. Les métadonnées d’origine ne sont pas restaurées."):tr("Trash is empty.", "La corbeille est vide.")),
         bin.items.map(x=>e("div",{className:"pdc-event",key:x.key},
-          e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,x.kind+" #"+x.id+" · "+bytes(x.size)+" · "+new Date(x.at*1000).toLocaleString()),
-            e("div",null,x.path),!x.ready&&e("span",{className:"text-warning"},"Unconfirmed file · check before restoring")),
-          e(Button,{size:"sm",disabled:busy||videoLocked,onClick:()=>trashAction("restore",x.key)},"Restore file"))),
+          e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,x.kind+" #"+x.id+" · "+bytes(x.size)+" · "+new Date(x.at*1000).toLocaleString(locale())),
+            e("div",null,x.path),!x.ready&&e("span",{className:"text-warning"},tr("Unconfirmed file · check before restoring", "Fichier non confirmé · vérifiez avant de restaurer"))),
+          e(Button,{size:"sm",disabled:busy||videoLocked,onClick:()=>trashAction("restore",x.key)},tr("Restore file", "Restaurer le fichier")))),
         !!bin.items.length && e("div",{className:"pdc-confirm pdc-vhead"},
-          e("strong",null,bytes(bin.items.reduce((n,x)=>n+x.size,0))+" · Permanently delete all files listed above?"),
-          e(Button,{variant:"danger",disabled:busy||videoLocked||bin.items.some(x=>!x.ready),onClick:()=>trashAction("empty")},"Empty trash ("+bin.items.length+")"))),
-      imageReview && e(ReviewDialog,{title:trash?"Move images to trash":"Permanent deletion",close:()=>setImageReview(null)},
-        e("p",null,trash?"Files can be restored. Stash records and metadata will be removed.":"These images and files will be permanently deleted."),
+          e("strong",null,bytes(bin.items.reduce((n,x)=>n+x.size,0))+tr(" · Permanently delete all files listed above?", " · Supprimer définitivement tous les fichiers ci-dessus ?")),
+          e(Button,{variant:"danger",disabled:busy||videoLocked||bin.items.some(x=>!x.ready),onClick:()=>trashAction("empty")},tr("Empty trash (", "Vider la corbeille (")+bin.items.length+")"))),
+      imageReview && e(ReviewDialog,{title:trash?tr("Move images to trash", "Mettre les images à la corbeille"):tr("Permanent deletion", "Suppression définitive"),close:()=>setImageReview(null)},
+        e("p",null,trash?tr("Files can be restored. Stash records and metadata will be removed.", "Les fichiers pourront être restaurés. Les fiches et métadonnées Stash seront supprimées."):tr("These images and files will be permanently deleted.", "Ces images et leurs fichiers seront définitivement supprimés.")),
         e("p",null,imageReview.map(id=>"#"+id).join(", ")),
-        e(Button,{variant:"danger",disabled:busy,onClick:confirmImages},(trash?"Move to trash (":"Delete permanently (")+imageReview.length+")")),
+        e(Button,{variant:"danger",disabled:busy,onClick:confirmImages},(trash?tr("Move to trash (", "Mettre à la corbeille ("):tr("Delete permanently (", "Supprimer définitivement ("))+imageReview.length+")")),
       removal && e(RemovalReview,{trash,rows:removal,quality,client,locked:!canEdit,close:()=>setRemoval(null),submit:deleteSelected}),
-      blacklist && e(ReviewDialog,{title:"Ignored media ("+blacklist.length+")",close:()=>setBlacklist(null)},
-        e("p",null,"Hidden from all matches until restored. Files remain in Stash."),
-        !blacklist.length && e("p",null,"No ignored videos."),
+      blacklist && e(ReviewDialog,{title:tr("Ignored media (", "Médias ignorés (")+blacklist.length+")",close:()=>setBlacklist(null)},
+        e("p",null,tr("Hidden from all matches until restored. Files remain in Stash.", "Masqués dans toutes les correspondances jusqu’à leur réintégration. Les fichiers restent dans Stash.")),
+        !blacklist.length && e("p",null,tr("No ignored videos.", "Aucune vidéo ignorée.")),
         blacklist.map(x=>e("div",{className:"pdc-event",key:x.scene_id},
           e("div",{style:{overflowWrap:"anywhere"}},"#"+x.scene_id+" · "+(x.title||x.path||""),e("small",null," ",x.path)),
-          e(Button,{size:"sm",disabled:!canEdit,onClick:()=>mediaList("restore",[x.scene_id])},"Restore")))),
+          e(Button,{size:"sm",disabled:!canEdit,onClick:()=>mediaList("restore",[x.scene_id])},tr("Restore", "Réintégrer"))))),
       history && e(HistoryDialog,{data:history,close:()=>setHistory(null),busy,locked:videoLocked,next:openHistory,restore:(a,b)=>decide("restore",a,b)}),
       merge && e(MergeDialog,{plan:merge,close:()=>setMerge(null),apply:applyMerge,busy,error:mergeError,blocked:sampleMode||running}),
       showPreview && e('p',{role:'status'},'Provisional matches · comparison only. Final groups may change.'),
       showHelp ? e("div", { className: "pdc-help" },
-        e("div", { className: "pdc-help-head" }, e("strong", null, "Help"),
-          e(Button, { size: "sm", variant: "outline-secondary", onClick: () => setShowHelp(false) }, "Close")),
-        e("p",null,"J / K · Navigate groups   ·   C · Compare   ·   1–9 · Keep   ·   ",e("a",{href:NATIVE_ROUTE},"Built-in checker")),
+        e("div", { className: "pdc-help-head" }, e("strong", null, tr("Help", "Aide")),
+          e(Button, { size: "sm", variant: "outline-secondary", onClick: () => setShowHelp(false) }, tr("Close", "Fermer"))),
+        e("p",null,tr("J / K · Navigate groups   ·   C · Compare   ·   1–9 · Keep   ·   ", "J / K · Parcourir les groupes   ·   C · Comparer   ·   1–9 · Conserver   ·   "),e("a",{href:NATIVE_ROUTE},tr("Built-in checker", "Détecteur intégré"))),
         renderHelp()) : null,
       showSettings ? (() => {
         const groups = [];
-        CFG_FIELDS.forEach((f) => { if (!groups.includes(f.g)) groups.push(f.g); });
+        CFG_FIELDS().forEach((f) => { if (!groups.includes(f.g)) groups.push(f.g); });
         const fieldVal = (f) => f.k in draft ? draft[f.k] : (cfg && cfg[f.k] != null ? String(cfg[f.k]) : "");
         const setField = (k, v) => { setDraft((d) => Object.assign({}, d, { [k]: v })); setCfgMsg(null); };
         return e("div", { className: "pdc-help pdc-settings" },
           e("div", { className: "pdc-help-head" },
-            e("strong", null, "Plugin settings"),
+            e("strong", null, tr("Plugin settings", "Réglages du plugin")),
             e("div", { className: "pdc-set-actions" },
               cfgMsg ? e("span", { className: "pdc-set-msg" }, cfgMsg) : null,
               e(Button, { size: "sm", variant: "success", disabled: !Object.keys(draft).length,
-                onClick: saveSettings }, "Save"),
-              e(Button, { size: "sm", variant: "outline-warning", onClick: resetSettings }, "Reset defaults"),
-              e(Button, { size: "sm", variant: "outline-secondary", onClick: () => setShowSettings(false) }, "Close"))),
+                onClick: saveSettings }, tr("Save", "Enregistrer")),
+              e(Button, { size: "sm", variant: "outline-warning", onClick: resetSettings }, tr("Reset defaults", "Réinitialiser")),
+              e(Button, { size: "sm", variant: "outline-secondary", onClick: () => setShowSettings(false) }, tr("Close", "Fermer")))),
           e("section", { className: "pdc-set-sec" },
-            e("h4", null, "File removal"),
+            e("h4", null, tr("File removal", "Suppression des fichiers")),
             trashSwitch()),
           e("section", { className: "pdc-set-sec" },
-            e("h4", null, "Navbar (this browser)"),
+            e("h4", null, tr("Navbar (this browser)", "Barre de navigation (ce navigateur)")),
             e("div", { className: "pdc-set-grid" },
               e("label", { className: "pdc-set-field" },
-                e("span", { className: "pdc-set-lbl" }, "Show the plugin in the top bar as"),
+                e("span", { className: "pdc-set-lbl" }, tr("Show the plugin in the top bar as", "Accès dans la barre supérieure")),
                 e(Form.Control, { as: "select", size: "sm", value: isNavPref(navPref) ? navPref : "",
                   onChange: (ev) => { setNavPref(ev.target.value); setNavPrefStored(ev.target.value); } },
                   e("option", { value: "" },
-                    `Follow Settings > Plugins${navPrefServer ? ` (currently: ${navPrefServer})` : " (not set = both)"}`),
-                  NAV_PREFS.map((p) => e("option", { key: p[0], value: p[0] }, p[1]))),
+                    tr(`Follow Settings > Plugins${navPrefServer ? ` (currently: ${navPrefServer})` : " (not set = both)"}`, `Suivre Réglages > Plugins (${navPrefServer || "les deux"})`)),
+                  NAV_PREFS().map((p) => e("option", { key: p[0], value: p[0] }, p[1]))),
                 e("span", { className: "pdc-set-help" },
-                  "browser override of the server-wide 'Top bar access' setting; applies on the next navigation or reload")))),
-          cfg == null ? e("p", null, "Loading config...")
+                  tr("browser override of the server-wide 'Top bar access' setting; applies on the next navigation or reload", "Ce choix remplace celui du serveur dans ce navigateur à la prochaine navigation ou actualisation."))))),
+          cfg == null ? e("p", null, tr("Loading config...", "Chargement des réglages…"))
             : groups.map((g) => e("section", { key: g, className: "pdc-set-sec" },
                 e("h4", null, g),
                 e("div", { className: "pdc-set-grid" },
-                  CFG_FIELDS.filter((f) => f.g === g).map((f) =>
+                  CFG_FIELDS().filter((f) => f.g === g).map((f) =>
                     e("label", { key: f.k, className: "pdc-set-field", title: f.help || "" },
                       e("span", { className: "pdc-set-lbl" }, f.label),
                       f.type === "select"
@@ -1448,108 +1487,108 @@
                             onChange: (ev) => setField(f.k, ev.target.value) }),
                       f.help ? e("span", { className: "pdc-set-help" }, f.help) : null))))),
           e("p", { className: "pdc-set-note" },
-            "Settings apply to the NEXT scan. FFmpeg paths and image/gallery thresholds are on ",
-            e("a", { href: "/settings?tab=plugins" }, "Settings > Plugins"),
-            "; gallery dry-run / skip toggles live in the Images toolbar."));
+            tr("Settings apply to the NEXT scan. FFmpeg paths and image/gallery thresholds are on ", "Réglages appliqués à la prochaine analyse. Chemins FFmpeg et seuils des images et galeries dans "),
+            e("a", { href: "/settings?tab=plugins" }, tr("Settings > Plugins", "Réglages > Plugins")),
+            tr("; gallery dry-run / skip toggles live in the Images toolbar.", ". Les options de création et d’exclusion des galeries se trouvent dans Images.")));
       })() : null,
-      scan.omitted>0 && e("p",null,scan.omitted+" pairs skipped after review or library changes."),
+      scan.omitted>0 && e("p",null,scan.omitted+tr(" pairs skipped after review or library changes.", " paires écartées après le tri ou une modification de la bibliothèque.")),
       scan.external_pause && running && e("p",{className:"pdc-note"},
-        "This worker was suspended on the host. Its progress is saved. Stash queue controls do not apply."),
+        tr("This worker was suspended on the host. Its progress is saved. Stash queue controls do not apply.", "Ce traitement a été suspendu sur le serveur. Sa progression est enregistrée. La file Stash ne peut pas le contrôler.")),
       (scan.errors || scan.confirm_failed) ? e("details", { className:"pdc-issues" },
-        e("summary", null, [scan.errors && (scan.errors+" skipped scenes"), scan.confirm_failed && (scan.confirm_failed+" unverified pairs")].filter(Boolean).join(" · ")),
-        scan.confirm_failed > 0 && e("p",null,"Video confirmation failed for these pairs. Earlier matches remain provisional."),
+        e("summary", null, [scan.errors && (scan.errors+tr(" skipped scenes", " scènes ignorées")), scan.confirm_failed && (scan.confirm_failed+tr(" unverified pairs", " paires non vérifiées"))].filter(Boolean).join(" · ")),
+        scan.confirm_failed > 0 && e("p",null,tr("Video confirmation failed for these pairs. Earlier matches remain provisional.", "Échec de confirmation pour ces paires. Les correspondances restent provisoires.")),
         ...(scan.failures || []).map(item=>e("div",{key:item.id},
-          e("a",{href:"/scenes/"+item.id,target:"_blank",rel:"noreferrer"},"Scene "+item.id)," — ",item.reason)),
-        scan.errors > (scan.failures||[]).length && e("small",null,"Only the first reported scenes are listed.")) : null,
+          e("a",{href:"/scenes/"+item.id,target:"_blank",rel:"noreferrer"},tr("Scene ", "Scène ")+item.id)," — ",item.reason)),
+        scan.errors > (scan.failures||[]).length && e("small",null,tr("Only the first reported scenes are listed.", "Seules les premières scènes signalées sont affichées."))) : null,
       err ? e("div",{className:"pdc-error",role:"alert"},String(err).replace(/^Error:\s*/i,""),
-        e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setErr(null)},"Dismiss")) : null,
+        e(Button,{size:"sm",variant:"outline-secondary",onClick:()=>setErr(null)},tr("Dismiss", "Fermer"))) : null,
       media === "video"
         ? e(React.Fragment, null,
             e("div",{className:"pdc-results"},
-              e("div",{className:"pdc-tabs"},tabBtn("ALL","All ("+source.length+")"),
-                tabBtn("DUPLICATE","Duplicate"),tabBtn("PART","Part"),tabBtn("CUT","Cut/Montage")),
+              e("div",{className:"pdc-tabs"},tabBtn("ALL",tr("All (", "Tout (")+source.length+")"),
+                tabBtn("DUPLICATE",tr("Duplicate", "Doublon")),tabBtn("PART",tr("Part", "Extrait")),tabBtn("CUT",tr("Cut/Montage", "Coupe/Montage"))),
               e("div",{className:"pdc-options"},
                 e(Button,{size:"sm",variant:filterCount?"primary":"outline-secondary","aria-expanded":showFilters,
-                  onClick:()=>setShowFilters(x=>!x)}, "Filters"+(filterCount?" ("+filterCount+")":"")),
-                e("label",null,"View",e("select",{"aria-label":"View",value:layout,onChange:ev=>setLayout(ev.target.value)},
-                  ["grid","list","compact"].map(mode=>e("option",{key:mode,value:mode},mode[0].toUpperCase()+mode.slice(1))))))),
+                  onClick:()=>setShowFilters(x=>!x)}, tr("Filters", "Filtres")+(filterCount?" ("+filterCount+")":"")),
+                e("label",null,tr("View", "Affichage"),e("select",{"aria-label":tr("View", "Affichage"),value:layout,onChange:ev=>setLayout(ev.target.value)},
+                  ["grid","list","compact"].map(mode=>e("option",{key:mode,value:mode},tr(mode[0].toUpperCase()+mode.slice(1),{grid:"Grille",list:"Liste",compact:"Compact"}[mode]))))))),
             showFilters && e(ReviewFilters,{filters,update:updateFilters,total:source.length,count:clusters.length,manual:keepMode==="MANUAL"}),
             e("div", { className: "pdc-keepbar pdc-review-tools" },
-              e("strong",null,clusters.length+(clusters.length===1?" group":" groups")),
-              e("label",null,"Keep",e("select",{"aria-label":"Keep",value:keepMode,onChange:ev=>switchKeepMode(ev.target.value)},
-                KEEP_MODES.map(m=>e("option",{key:m.key,value:m.key},m.label)))),
-              keepMode==="MANUAL" && e("small",{className:"text-warning"},"Manual selection · no protected copy"),
-              sampleMode && e("small",null,"Select a video to simulate removal. Ignore a match hides only the link."),
-              !!hidden.size && e(Button,{size:"sm",onClick:()=>{setHidden(new Set());setSelected(new Set());setVKeepers({});}},"Undo simulation ("+hidden.size+")"),
+              e("strong",null,clusters.length+(clusters.length===1?tr(" group", " groupe"):tr(" groups", " groupes"))),
+              e("label",null,tr("Keep", "Conserver"),e("select",{"aria-label":tr("Keep", "Conserver"),value:keepMode,onChange:ev=>switchKeepMode(ev.target.value)},
+                KEEP_MODES().map(m=>e("option",{key:m.key,value:m.key},m.label)))),
+              keepMode==="MANUAL" && e("small",{className:"text-warning"},tr("Manual selection · no protected copy", "Sélection manuelle · aucune copie protégée")),
+              sampleMode && e("small",null,tr("Select a video to simulate removal. Ignore a match hides only the link.", "Sélectionnez une vidéo pour simuler sa suppression. Ignorer une correspondance masque seulement le lien.")),
+              !!hidden.size && e(Button,{size:"sm",onClick:()=>{setHidden(new Set());setSelected(new Set());setVKeepers({});}},tr("Undo simulation (", "Annuler la simulation (")+hidden.size+")"),
               canEdit && keepMode !== "MANUAL" ? (() => {
                 const n = clusters.reduce((a, c) => a + dupIdsOf(c).length, 0);
                 return n > 0 ? e(Button, { size: "sm", variant: "outline-secondary", className: "pdc-selall",
                   onClick: () => selectAllDups(clusters),
-                  title: "tick every non-kept file of every group, following the keep mode" },
-                  `Select all duplicates (${n})`) : null;
+                  title: tr("tick every non-kept file of every group, following the keep mode", "Cocher tous les fichiers non protégés des groupes filtrés") },
+                  tr(`Select all duplicates (${n})`, `Sélectionner tous les doublons (${n})`)) : null;
               })() : null))
         : e(React.Fragment, null,
             e("div", { className: "pdc-keepbar" },
-              e("span", { className: "pdc-keeplbl" }, "Keep:"),
-              IKEEP_MODES.map((m) => e(Button, { key: m.key, size: "sm",
+              e("span", { className: "pdc-keeplbl" }, tr("Keep:", "Conserver")),
+              IKEEP_MODES().map((m) => e(Button, { key: m.key, size: "sm",
                 variant: iKeepMode === m.key ? "success" : "outline-secondary",
                 className: "pdc-tab", onClick: () => switchIKeepMode(m.key) }, m.label)),
-              e("span", { className: "pdc-keeplbl pdc-matchlbl" }, "Match:"),
-              IMATCH_MODES.map((m) => e(Button, { key: m.key, size: "sm",
+              e("span", { className: "pdc-keeplbl pdc-matchlbl" }, tr("Match:", "Correspondance")),
+              IMATCH_MODES().map((m) => e(Button, { key: m.key, size: "sm",
                 variant: iMatch === m.key ? "primary" : "outline-secondary",
                 className: "pdc-tab", onClick: () => switchIMatch(m.key),
-                title: m.key === "exact" ? "identical phash only (distance 0)"
-                  : m.key === "strict" ? "near-identical (distance <= 2)"
-                  : "up to the configured duplicate threshold" }, m.label)),
+                title: m.key === "exact" ? tr("identical phash only (distance 0)", "Empreinte identique uniquement (distance 0)")
+                  : m.key === "strict" ? tr("near-identical (distance <= 2)", "Quasi identique (distance ≤ 2)")
+                  : tr("up to the configured duplicate threshold", "Jusqu’au seuil de doublons configuré") }, m.label)),
               e("span", { className: "pdc-keephint" },
-                iKeepMode === "MANUAL" ? "free selection: tick anything in every group, the largest included"
-                : iKeepMode === "LARGEST" ? "keeps the biggest image of each group (resolution, then size)"
-                : `keeps the ${iKeepMode === "NEWEST" ? "most recently" : "earliest"} added image of each group`),
+                iKeepMode === "MANUAL" ? tr("free selection: tick anything in every group, the largest included", "Sélection libre, y compris la plus grande image du groupe")
+                : iKeepMode === "LARGEST" ? tr("keeps the biggest image of each group (resolution, then size)", "Conserve la plus grande image de chaque groupe (résolution puis taille)")
+                : tr(`keeps the ${iKeepMode === "NEWEST" ? "most recently" : "earliest"} added image of each group`, `Conserve l’image ajoutée ${iKeepMode==="NEWEST"?"en dernier":"en premier"} dans chaque groupe`)),
               iKeepMode !== "MANUAL" ? (() => {
                 const n = iClusters.reduce((a, c) => a + imgDups(c).length, 0);
                 return n > 0 ? e(Button, { size: "sm", variant: "outline-danger", className: "pdc-selall",
                   onClick: selectAllImgDups,
-                  title: "tick every non-kept image of every group, following the keep mode" },
-                  `Select all duplicates (${n})`) : null;
+                  title: tr("tick every non-kept image of every group, following the keep mode", "Cocher toutes les images non protégées de chaque groupe") },
+                  tr(`Select all duplicates (${n})`, `Sélectionner tous les doublons (${n})`)) : null;
               })() : null),
             e("div", { className: "pdc-imgbar" },
               iSummary ? e("span", { className: "pdc-status" },
-                `${iSummary.dup_pairs || 0} dup pairs - ${iSummary.similar_clusters || 0} similar clusters - `
-                + `${iSummary.galleries_created || 0} galleries${(iSummary.planned_galleries || 0) ? ` (${iSummary.planned_galleries} planned)` : ""}`) : null,
+                tr(`${iSummary.dup_pairs || 0} dup pairs - ${iSummary.similar_clusters || 0} similar clusters - `, `${iSummary.dup_pairs||0} paires de doublons · ${iSummary.similar_clusters||0} groupes similaires · `)
+                + tr(`${iSummary.galleries_created || 0} galleries${(iSummary.planned_galleries || 0) ? ` (${iSummary.planned_galleries} planned)` : ""}`, `${iSummary.galleries_created||0} galeries (${iSummary.planned_galleries||0} prévues)`)) : null,
               e(Form.Check, { type: "switch", id: "pdc-dry", className: "pdc-dry",
                 checked: !dryRun, onChange: toggleDryRun,
                 label: dryRun
-                  ? "Group similar images into galleries: OFF (scan only reports)"
-                  : "Group similar images into galleries: ON (created on next scan)" }),
+                  ? tr("Group similar images into galleries: OFF (scan only reports)", "Regrouper les images similaires en galeries · désactivé (rapport uniquement)")
+                  : tr("Group similar images into galleries: ON (created on next scan)", "Regrouper les images similaires en galeries · activé (création à la prochaine analyse)") }),
               e(Form.Check, { type: "switch", id: "pdc-skipgal", className: "pdc-dry",
                 checked: skipGal, onChange: toggleSkipGal,
-                label: "Ignore images already in a gallery" }),
+                label: tr("Ignore images already in a gallery", "Ignorer les images déjà dans une galerie") }),
               e(Form.Control, { type: "text", size: "sm", className: "pdc-exclude",
-                placeholder: "Skip gallery IDs (e.g. 3,17)", value: excludeIds,
+                placeholder: tr("Skip gallery IDs (e.g. 3,17)", "Exclure les galeries (ex. 3,17)"), value: excludeIds,
                 onChange: (ev) => setExcludeIds(ev.target.value), onBlur: applyExclude }),
               iKeepMode !== "MANUAL" ? (() => { const n = iClusters.reduce((a, c) => a + imgDups(c).length, 0);
                 return n > 0 ? e(Button, { variant: "danger", size: "sm", disabled: busy, onClick: deleteAllImgDups },
-                  `Delete all duplicates (${n})`) : null; })() : null)),
+                  tr(`Delete all duplicates (${n})`, `Supprimer tous les doublons (${n})`)) : null; })() : null)),
       media==="video" && !sampleMode ? (picked.length>0 && !showPreview && e("div",{className:"pdc-delbar pdc-floating"},
-        e("strong",null,picked.length+" selected · "+estimate(pickedIds,quality)),
-        e(Button,{size:"sm",variant:"outline-light",onClick:()=>setSelected(new Set())},"Clear"),
-        e(Button,{size:"sm",variant:"outline-warning",disabled:!canEdit,onClick:()=>mediaList("block",pickedIds)},"Ignore selected"),
+        e("strong",null,picked.length+tr(" selected · ", " dans la sélection · ")+estimate(pickedIds,quality)),
+        e(Button,{size:"sm",variant:"outline-light",onClick:()=>setSelected(new Set())},tr("Clear", "Vider la sélection")),
+        e(Button,{size:"sm",variant:"outline-warning",disabled:!canEdit,onClick:()=>mediaList("block",pickedIds)},tr("Ignore selected", "Ignorer la sélection")),
         removeButton())) :
       !showPreview && selected.size > 0
         ? e("div", { className: "pdc-delbar" },
-            e("span", null, `${selected.size} selected`, media==='video'?' · '+estimate([...selected].filter(id=>!vClusters.some(c=>keeperOf(c)===id)),quality):null),
+            e("span", null, tr(`${selected.size} selected`, `${selected.size} dans la sélection`), media==='video'?' · '+estimate([...selected].filter(id=>!vClusters.some(c=>keeperOf(c)===id)),quality):null),
             sampleMode ? e(Button,{variant:"warning",size:"sm",disabled:videoLocked||busy||pending,onClick:()=>{
               const protectedIds=new Set(clusters.map(keeperOf));
               const ids=clusters.flatMap(membersOf).map(m=>m.scene_id).filter(id=>selected.has(id)&&!protectedIds.has(id));
               if(ids.length)setSimulate(ids);
-            }},"Preview removal") :
+            }},tr("Preview removal", "Aperçu de la suppression")) :
             e(Button, { variant: "danger", size: "sm", disabled: sampleMode || busy || pending || (videoLocked && media==='video'), onClick: deleteSelected },
-              busy ? "Deleting..." : `Delete ${selected.size} ${media === "image" ? "image" : "file"}(s) `),
-            e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, "Clear"))
+              busy ? tr("Deleting...", "Suppression…") : tr(`Delete ${selected.size} ${media === "image" ? "image" : "file"}(s) `, `Supprimer ${selected.size} ${media==="image"?"image(s)":"fichier(s)"}`)),
+            e(Button, { variant: "outline-secondary", size: "sm", disabled: busy, onClick: () => setSelected(new Set()) }, tr("Clear", "Vider la sélection")))
         : null,
       clusters.length === 0
-        ? e("div", { className: "pdc-empty" }, media==="video" && source.length ? "No groups match these filters." : running ? "Scanning..."
-            : `No ${media} duplicates yet. Run a scan.`)
+        ? e("div", { className: "pdc-empty" }, media==="video" && source.length ? tr("No groups match these filters.", "Aucun groupe ne correspond aux filtres.") : running ? tr("Scanning...", "Analyse en cours…")
+            : tr(`No ${media} duplicates yet. Run a scan.`, `Aucun doublon ${media==="image"?"d’image":"vidéo"}. Lancez une analyse.`))
         : e(React.Fragment, null,
             e("div", { className: "pdc-clusters pdc-layout-"+layout },
               media === "image"
@@ -1565,18 +1604,18 @@
             clusters.length > visibleCount
               ? e("div", { className: "pdc-loadmore" },
                   e("span", { className: "pdc-loadmore-note" },
-                    `Showing ${visibleClusters.length} of ${clusters.length} group(s)`),
+                    tr(`Showing ${visibleClusters.length} of ${clusters.length} group(s)`, `${visibleClusters.length} groupes affichés sur ${clusters.length}`)),
                   e(Button, { variant: "outline-secondary", size: "sm",
                     onClick: () => setVisibleCount((n) => n + CLUSTERS_PAGE_SIZE) },
-                    `Load ${Math.min(CLUSTERS_PAGE_SIZE, clusters.length - visibleCount)} more`),
+                    tr(`Load ${Math.min(CLUSTERS_PAGE_SIZE, clusters.length - visibleCount)} more`, `Afficher ${Math.min(CLUSTERS_PAGE_SIZE,clusters.length-visibleCount)} de plus`)),
                   e(Button, { variant: "outline-secondary", size: "sm",
-                    onClick: () => setVisibleCount(clusters.length) }, "Show all"))
+                    onClick: () => setVisibleCount(clusters.length) }, tr("Show all", "Tout afficher")))
               : null));
   };
 
   // ---- nav entries ------------------------------------------------------- //
   const NavButton = () =>
-    e(Button, { className: "nav-utility minimal", title: "Partial Duplicate Checker",
+    e(Button, { className: "nav-utility minimal", title: tr("Partial Duplicate Checker", "Détecteur de doublons partiels"),
       variant: "secondary", onClick: () => navigateTo(ROUTE) }, e(Icon, { icon: FA.faClone }));
 
   try { api.register.route(ROUTE, PartialDupPage); }
@@ -1593,11 +1632,11 @@
         e("a",{href:ROUTE,className:"nav-link pdc-test-link",title:"Isolated review sample"},"DupChecker Test"))}];
       if (getNavPref() === "icon") return [{ children: props.children }];
       const link = e("div", { key: "pdc-menu", className: "nav-link pdc-menu-link", role: "button",
-        onClick: () => navigateTo(ROUTE), title: "Partial Duplicate Checker" },
-        e(Icon, { icon: FA.faClone }), e("span", { className: "pdc-menu-label" }, "Partial Dup"));
+        onClick: () => navigateTo(ROUTE), title: tr("Partial Duplicate Checker", "Détecteur de doublons partiels") },
+        e(Icon, { icon: FA.faClone }), e("span", { className: "pdc-menu-label" }, tr("Partial Dup", "Doublons")));
       return [{ children: e(React.Fragment, null, props.children, link) }];
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.18.0)`);
+  console.log(`${LOG} plugin loaded (v0.18.1)`);
 })();
