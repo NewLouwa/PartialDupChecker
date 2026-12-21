@@ -56,3 +56,9 @@ python3 /chemin/vers/partial_dup_checker/pdc_retention.py --root /data --apply
 ```
 
 La purge est reportée si une analyse est en cours ou en pause enregistrée. Elle écarte les entrées non confirmées, les fichiers hors de la corbeille ciblée et les fichiers dont l’identité a changé. Consultez les champs `busy`, `protected` et `removed` du journal du planificateur. Un fichier échu reste en corbeille jusqu’à la prochaine purge réussie.
+
+## Reprise ciblée
+
+Les clips plus courts que l’intervalle fournissent leur première image. Une seule image ne valide pas une correspondance en confirmation approfondie. Le délai FFmpeg est au minimum de 600 s par défaut. Pour les vidéos longues, le plugin prévoit 30 s plus un quart de la durée, avec un plafond de 7 200 s sauf minimum configuré plus élevé.
+
+Après trois décodages réussis, l’estimation pondère les fichiers restants par durée et exclut le cache. Elle ne couvre pas la publication finale des résultats. À la fin de la confirmation, ouvrez **Paires non vérifiées** puis **Réessayer** ou **Réessayer tous les fichiers en échec**. Un nouvel essai peut aussi décoder le second fichier de la paire. Les paires ignorées, modifiées ou déjà traitées manuellement sont protégées. Les anciens journaux donnent parfois une cause approximative.

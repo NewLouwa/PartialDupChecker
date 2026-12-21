@@ -4,7 +4,7 @@
 
 Find clips inside longer videos, compare different edits side by side, and review similar images. DupChecker works alongside Stash’s built-in duplicate checker. It samples video frames along a timeline so you can jump to the passages two scenes share.
 
-**New in 0.18.2** · [Trash retention](#trash-and-recovery) shows the days remaining and the expiry date for each confirmed file. Automatic deletion is opt-in and requires a server schedule.
+**New in 0.19.0** · Confirmation estimates the remaining decode time. Expand unverified pairs to see which files failed and retry them individually.
 
 ![Three sample videos with filters expanded and thumbnails hidden](docs/images/review-en.png)
 
@@ -29,11 +29,13 @@ A group can connect A to B and B to C even when A and C share no footage. **Comp
 
 ## Install in Stash
 
+Keep the existing NewLouwa source path and use **Installed Plugins** for updates. Wait for active scans to finish.
+
 1. Open **Settings → Plugins → Available Plugins → Add Source**.
-2. Enter `PartialDup` as the name and `partialdup` as the local path. Paste this raw address into **Source URL**.
+2. Enter `NewLouwa` as the name and `newlouwa` as the local path. Paste this raw address into **Source URL**.
 
    ```text
-   https://raw.githubusercontent.com/NewLouwa/PartialDupChecker/source/index.yml
+   https://newlouwa.github.io/Stash-Plugins/index.yml
    ```
 
 3. Select **Partial Duplicate Checker**, click **Install**, then refresh the page. Open **Partial Dup** in the navigation menu.

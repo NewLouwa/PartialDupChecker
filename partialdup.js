@@ -1401,7 +1401,7 @@
         trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
     return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.2" : "DupChecker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.19.0" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
           e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
         e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
@@ -1433,6 +1433,12 @@
           ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, tr("Reset stuck scan", "Réinitialiser l’analyse bloquée")) : null,
         parked && e("small",null,selected.size?tr("Clear or review your selection to resume.", "Videz ou vérifiez la sélection pour reprendre."):scan.error?tr("Saved · ", "Enregistré · ")+scan.error:scan.full_scan?tr("Checkpoint saved · Stash queue released", "Progression enregistrée · File Stash libérée"):tr("Checkpoint saved", "Progression enregistrée"))),
       running && scan.decode && e(DecodeProgress,{data:scan.decode}),
+      running && scan.phase==="confirming" && scan.pending_files>0 && e("div",{className:"pdc-status"},
+        scan.pending_files+tr(" files left to decode · "," fichiers à décoder · ")+
+        (scan.eta_seconds==null ? tr("Estimating…","Estimation en cours…") :
+         tr("Estimated decoding time left ≈ ","Temps de décodage restant ≈ ")+
+         (scan.eta_seconds>=86400 ? Math.floor(scan.eta_seconds/86400)+tr("d "," j ") : "")+
+         Math.floor(scan.eta_seconds%86400/3600)+" h "+Math.floor(scan.eta_seconds%3600/60)+" min "+scan.eta_seconds%60+" s")) ,
       simulate && e(SampleRemoval,{ids:simulate,groups:vClusters,quality,close:()=>setSimulate(null),simulate:()=>{
         setHidden(new Set([...hidden,...simulate]));setSimulate(null);setSelected(new Set());setVKeepers({});
       }}),
@@ -1526,8 +1532,20 @@
       scan.external_pause && running && e("p",{className:"pdc-note"},
         tr("This worker was suspended on the host. Its progress is saved. Stash queue controls do not apply.", "Ce traitement a été suspendu sur le serveur. Sa progression est enregistrée. La file Stash ne peut pas le contrôler.")),
       (scan.errors || scan.confirm_failed) ? e("details", { className:"pdc-issues" },
-        e("summary", null, [scan.errors && (scan.errors+tr(" skipped scenes", " scènes ignorées")), scan.confirm_failed && (scan.confirm_failed+tr(" unverified pairs", " paires non vérifiées"))].filter(Boolean).join(" · ")),
+        e("summary", null, [scan.errors && (scan.errors+tr(" skipped scenes", " scènes ignorées")), scan.confirm_failed && (scan.confirm_failed+(scan.confirm_failed===1?tr(" unverified pair"," paire non vérifiée"):tr(" unverified pairs", " paires non vérifiées")))].filter(Boolean).join(" · ")),
         scan.confirm_failed > 0 && e("p",null,tr("Video confirmation failed for these pairs. Earlier matches remain provisional.", "Échec de confirmation pour ces paires. Les correspondances restent provisoires.")),
+        scan.retry_error && e("p",{role:"alert"},tr("Retry stopped. Check files and settings. Previous results kept.","Nouvel essai arrêté. Vérifiez les fichiers et les réglages. Résultats précédents conservés.")),
+        !running && scan.failed_files?.length>0 && e(Button,{size:"sm",disabled:pending||busy||selected.size>0,
+          onClick:()=>control("retry_failed",{started_at:scan.started_at})},tr("Retry all failed files","Réessayer tous les fichiers en échec")),
+        ...(scan.failed_files||[]).map(item=>e("div",{key:"failed-"+item.id,className:"pdc-retry-row"},
+          e("a",{href:"/scenes/"+item.id,target:"_blank",rel:"noreferrer"}, "#"+item.id+" "+item.name),
+          e("span",null,({empty:tr("No frames sampled","Aucune image extraite"),timeout:tr("FFmpeg timeout","Délai FFmpeg dépassé"),
+            previous_timeout:tr("Timeout recorded in earlier log","Délai dépassé dans le journal précédent"),
+            decoder:tr("Decoder error","Erreur de décodage"),missing:tr("File missing","Fichier introuvable"),
+            changed:tr("File changed or excluded","Fichier modifié ou exclu")})[item.reason]||tr("Unknown decode failure","Échec de décodage non précisé"),
+            " · "+item.pairs+(item.pairs===1?tr(" pair"," paire"):tr(" pairs"," paires"))),
+          e(Button,{size:"sm",variant:"outline-info",disabled:pending||busy||running||selected.size>0,
+            onClick:()=>control("retry_failed",{scene_id:item.id,started_at:scan.started_at})},tr("Retry","Réessayer")))),
         ...(scan.failures || []).map(item=>e("div",{key:item.id},
           e("a",{href:"/scenes/"+item.id,target:"_blank",rel:"noreferrer"},tr("Scene ", "Scène ")+item.id)," — ",item.reason)),
         scan.errors > (scan.failures||[]).length && e("small",null,tr("Only the first reported scenes are listed.", "Seules les premières scènes signalées sont affichées."))) : null,
@@ -1669,5 +1687,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.18.2)`);
+  console.log(`${LOG} plugin loaded (v0.19.0)`);
 })();

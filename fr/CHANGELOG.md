@@ -2,6 +2,12 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.19.0
+
+La confirmation estime le temps de décodage restant. Dépliez les paires non vérifiées pour retrouver les fichiers en échec et les réessayer séparément.
+
+Les clips plus courts que l’intervalle fournissent leur première image. Une seule image ne valide pas une correspondance en confirmation approfondie. Le délai FFmpeg est au minimum de 600 s par défaut. Pour les vidéos longues, le plugin prévoit 30 s plus un quart de la durée, avec un plafond de 7 200 s sauf minimum configuré plus élevé.
+
 ## 0.18.2
 
 - Affichage des jours restants et de la date d’expiration dans la corbeille.

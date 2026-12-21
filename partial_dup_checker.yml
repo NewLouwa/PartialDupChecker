@@ -1,6 +1,6 @@
 name: Partial Duplicate Checker
 description: Finds duplicates Stash's whole-file phash misses - partial video matches (cuts, parts, montages) and near-duplicate images, plus auto-collecting similar images into galleries. Complements the built-in duplicate checker; never mutates the library unless you opt in.
-version: 0.18.2
+version: 0.19.0
 ui:
   javascript:
     - partialdup.js
@@ -28,8 +28,8 @@ settings:
     description: "Full path to ffprobe. Leave empty to use PATH (or PDC_FFPROBE env)."
     type: STRING
   ffmpeg_timeout_s:
-    displayName: Per-video decode timeout (s)
-    description: "Hard cap per video decode; bounds a hung or corrupt file. Default 600."
+    displayName: Minimum decode timeout (s)
+    description: "Default 600 s. Long videos get up to 30 s plus 25% of duration, capped at 7200 s unless the configured minimum is higher."
     type: NUMBER
   image_dup_hamming:
     displayName: "Images: duplicate threshold (hamming)"

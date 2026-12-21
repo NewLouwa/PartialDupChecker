@@ -410,6 +410,64 @@ class MatchScaleTests(unittest.TestCase):
                          (sid, idx, idx * 2.0, partialdup._u2s(h)))
         conn.commit()
 
+    def test_short_clip_and_timeout(self):
+        import subprocess
+        ff=partialdup._ffmpeg_paths()[0]
+        if not ff:
+            self.skipTest("FFmpeg required")
+        with tempfile.TemporaryDirectory() as td:
+            for d in (0.1,0.8):
+                path=os.path.join(td,str(d)+".mp4")
+                subprocess.run([ff,"-v","error","-f","lavfi","-i","testsrc2=size=128x96:rate=30",
+                                "-t",str(d),"-c:v","mpeg4",path],check=True)
+                def report(position):
+                    pass
+                report.duration=d
+                samples=partialdup._ffmpeg_timeline(path,2,ff,report=report)
+                self.assertEqual(len(samples),1)
+                self.assertIsNone(partialdup._confirm_match(samples,samples,partialdup.DEFAULT_CONFIG))
+        self.assertEqual(partialdup._decode_timeout({},12698),3205)
+        self.assertEqual(partialdup._decode_timeout({},10),600)
+        self.assertEqual(partialdup._decode_timeout({},100000),7200)
+
+    def test_eta_unique(self):
+        db=partialdup._connect()
+        self.addCleanup(db.close)
+        for i in range(1,6):
+            self._insert(db,i,self.vocab[:20])
+        eta=partialdup.DecodeEstimate(db,[(1,2),(2,3),(3,4),(1,5)],{5})
+        self.assertEqual(eta.fields(),dict(pending_files=4,eta_seconds=None))
+        with patch.object(partialdup.time,"perf_counter",side_effect=[0,5,5,10,10,15]):
+            for sid in (1,2,3):
+                eta.decode(sid,lambda:True)
+        self.assertEqual(eta.fields(),dict(pending_files=1,eta_seconds=5))
+
+    def test_targeted_retry(self):
+        import reconfirm
+        db=partialdup._connect()
+        self.addCleanup(db.close)
+        for i in range(1,5):
+            self._insert(db,i,self.vocab[:20])
+        partialdup._set_status(db,phase="done",started_at=123,running=False,confirm_failed=3)
+        reconfirm.save_report(db,[[1,2],[1,3],[2,4]],{1:"timeout",4:"missing"},partialdup._get_config(db),False)
+        st=partialdup.action_scan_status({})
+        self.assertEqual([x["pairs"] for x in st["failed_files"]],[2,1])
+        scenes=[dict(id=i,oshash="h"+str(i),path=f"/x/{i}.mp4") for i in (1,2,3)]
+        with patch.object(partialdup,"_SERVER_CONNECTION",{"test":True}), patch.object(partialdup,"_spawn_worker",return_value=1):
+            with self.assertRaises(partialdup.PdcError):
+                partialdup.action_retry_failed(dict(scene_id=1,started_at=999))
+            partialdup.action_retry_failed(dict(scene_id=1,started_at=123))
+        with patch.object(partialdup,"_enumerate_scenes",return_value=scenes) as enum, patch.object(
+            partialdup,"_ffmpeg_paths",return_value=("ffmpeg",None)),patch.object(
+            partialdup,"_ffmpeg_timeline",return_value=list(enumerate(self.vocab[:20]))) as dec:
+            reconfirm.retry({})
+            enum.assert_called_once_with({},{1,2,3})
+            self.assertEqual(dec.call_count,3)
+        final=partialdup.action_scan_status({})
+        self.assertEqual(final["confirm_failed"],1)
+        self.assertEqual(final["failed_files"][0]["id"],4)
+        self.assertEqual(db.execute("SELECT count(*) FROM groups").fetchone()[0],2)
+
     def test_atomic_results_and_active_filter(self):
         conn = partialdup._connect()
         self.addCleanup(conn.close)

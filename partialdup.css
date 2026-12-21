@@ -392,3 +392,6 @@
 .pdc-page .pdc-language { display:inline-flex; align-items:center; gap:.45rem; margin:0; font-size:.9rem; }
 .pdc-page .pdc-language select { color:inherit; background:#182833; border:1px solid #577084; border-radius:.35rem; padding:.3rem .45rem; }
 .pdc-page .pdc-language select:focus-visible { outline:2px solid #62c6ff; outline-offset:2px; }
+
+.pdc-retry-row {display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;padding:.45rem 0;border-bottom:1px solid #536474}
+.pdc-retry-row a {flex:1 1 16rem;overflow-wrap:anywhere}

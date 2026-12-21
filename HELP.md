@@ -129,3 +129,9 @@ python3 /path/to/partial_dup_checker/pdc_retention.py --root /data --apply
 ```
 
 The job defers while a scan is running or parked. It skips unconfirmed records, files outside the selected trash directory and changed file identities. Check the scheduler logs for `busy`, `protected` and `removed`. A due file remains in trash until a successful cleanup.
+
+## Targeted retries
+
+Clips shorter than the sampling interval contribute their first frame. One frame alone cannot confirm a match in deep confirmation. The default minimum timeout is 600 s. Longer videos get 30 s plus a quarter of their duration, capped at 7,200 s unless the configured minimum is higher.
+
+After three successful decodes, the estimate weights remaining files by duration and excludes cached scenes. It excludes final result publication. After confirmation finishes, open **Unverified pairs** and choose **Retry** or **Retry all failed files**. A retry may decode both files in the pair. Ignored, changed and already applied pairs are protected. Reasons inferred from older logs may be approximate.

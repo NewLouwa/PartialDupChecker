@@ -2,7 +2,7 @@ id: partial_dup_checker
 name: Partial Duplicate Checker
 metadata:
   description: Detects partial video duplicates (cuts, parts, montages) that Stash's whole-file phash duplicate finder misses. Builds a per-scene perceptual-hash timeline, indexes segments with LSH bands, aligns candidate pairs to localize matched time-ranges, and classifies into Duplicate / Part / Cut-Montage. Separate from and complementary to the built-in duplicate checker; opt-in write-back only.
-  version: 0.18.2
+  version: 0.19.0
   date: "2026-12-21 00:00:00"
   requires: []
 files:
@@ -11,3 +11,4 @@ files:
   - partialdup.css
   - partialdup.py
   - pdc_retention.py
+  - reconfirm.py

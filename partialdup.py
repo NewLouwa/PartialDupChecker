@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.18.2"
+VERSION = "0.19.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -240,7 +240,7 @@ DEFAULT_CONFIG = {
                                  # coincidental frame matches between similar-looking videos
     "ffmpeg_path": "",           # override; else PDC_FFMPEG env / PATH
     "ffprobe_path": "",          # override; else PDC_FFPROBE env / PATH
-    "ffmpeg_timeout_s": 600,     # hard cap per video decode (bounds a hung/bad file)
+    "ffmpeg_timeout_s": 600,     # minimum timeout per decode
     # --- images (use Stash's native per-image phash) ---
     "image_dup_hamming": 4,      # d <= this  -> duplicate (keep one, flag rest)
     "image_neighbour_hamming": 10,  # dup < d <= this -> "similar" -> gallery cluster
@@ -607,6 +607,7 @@ def _decode_progress(conn, sid, duration):
         _meta_set(conn, "decode_progress", None if position is None else {
             "scene_id": sid, "seconds": position, "duration": duration,
             "pid": os.getpid(), "updated_at": time.time()})
+    report.duration = duration
     return report
 
 
@@ -649,6 +650,13 @@ def _run_decoder(cmd, timeout, report):
             report(None)
 
 
+def _decode_timeout(cfg, duration):
+    # At least the configured allowance; allow 1 s per 4 s of footage plus startup.
+    import math
+    base = max(1, int(cfg.get("ffmpeg_timeout_s") or 600))
+    return max(base, min(7200, 30 + math.ceil(max(0, duration or 0) / 4)))
+
+
 def _ffmpeg_timeline(path, interval_s, ffmpeg, timeout=600, report=None):
     """Deep pass: sample 1 frame / interval_s, scaled to 32x32 gray, via a raw
     pipe (raw frames stay in memory) → ordered [(t_seconds, phash)] timeline.
@@ -670,6 +678,14 @@ def _ffmpeg_timeline(path, interval_s, ffmpeg, timeout=600, report=None):
         "-vf", f"fps=1/{interval_s},scale=32:32,format=gray",
         "-f", "rawvideo", "pipe:1",
     ]
+    # For sub-interval clips ask for the first real frame. Keep the existing
+    # timeline cadence and rounding for normal clips and old cached hashes.
+    duration = getattr(report, "duration", None)
+    if isinstance(duration,(int,float)) and 0 < duration < interval_s:
+        cmd[cmd.index("-vf")+1] = "scale=32:32,format=gray"
+        cmd[-1:-1] = ["-frames:v","1"]
+    elif not duration:
+        cmd[cmd.index("-vf")+1] = f"fps=1/{interval_s}:round=up,scale=32:32,format=gray"
     try:
         proc = _run_decoder(cmd, timeout, report)
     except subprocess.TimeoutExpired:
@@ -713,7 +729,7 @@ def _index_scene(conn, scene, pass_kind, cfg, server_connection, ffmpeg):
 
     if pass_kind == "deep":
         timeline = _ffmpeg_timeline(scene["path"], cfg["deep_interval_s"], ffmpeg,
-                                    cfg.get("ffmpeg_timeout_s", 600),
+                                    _decode_timeout(cfg, scene.get("duration")),
                                     _decode_progress(conn, sid, scene.get("duration")))
     else:
         timeline = _sprite_timeline(scene, server_connection)
@@ -989,6 +1005,47 @@ def _load_segments(conn, active=None):
     return seg_by_scene
 
 
+class DecodeEstimate:
+    """Weight uncached unique scenes by runtime. No wall time from previous runs."""
+    def __init__(self, conn, pairs, cached):
+        durations = dict(conn.execute("SELECT scene_id,duration FROM scenes"))
+        ids = {i for pair in pairs for i in pair} - set(cached)
+        self.pending = {i: max(1, durations.get(i) or 0) for i in ids}
+        self.remaining = sum(self.pending.values())
+        self.unknown = sum(not durations.get(i) for i in ids)
+        self.elapsed = self.decoded = self.samples = 0
+
+    def decode(self, sid, fn):
+        start = time.perf_counter()
+        value = fn()
+        if sid in self.pending:
+            seconds = self.pending.pop(sid)
+            self.remaining -= seconds
+            if value:
+                self.samples += 1
+                self.elapsed += time.perf_counter() - start
+                self.decoded += seconds
+        return value
+
+    def fields(self):
+        eta = None
+        if self.samples >= 3 and not self.unknown and self.pending:
+            eta = round(self.remaining * self.elapsed / self.decoded)
+        return dict(eta_seconds=eta, pending_files=len(self.pending))
+
+
+def _failure_reason(conn, sid, value):
+    if value == []:
+        return "empty"
+    last = _meta_get(conn, "decode_failure")
+    return last[1] if last and last[0] == sid else "unknown"
+
+
+def _confirm_match(x, y, cfg):
+    # Keep the existing fast-index matcher. Never confirm on a single sample.
+    return _match_pair(x,y,cfg) if min(len(x),len(y))>=2 else None
+
+
 def _deep_segments(conn, sid, cfg, ffmpeg, cache):
     """Deep-fingerprint a scene on demand (cached), for hybrid confirm. Falls
     back to None if it can't (caller then keeps the fast timeline)."""
@@ -997,12 +1054,15 @@ def _deep_segments(conn, sid, cfg, ffmpeg, cache):
     row = conn.execute("SELECT path,duration FROM scenes WHERE scene_id=?", (sid,)).fetchone()
     try:
         tl = _ffmpeg_timeline(row["path"], cfg["deep_interval_s"], ffmpeg,
-                              cfg.get("ffmpeg_timeout_s", 600),
+                              _decode_timeout(cfg, row["duration"]),
                               _decode_progress(conn,sid,row["duration"])) if row else []
         segs = [(i, t, h) for i, (t, h) in enumerate(tl)]
     except Exception as e:
         _log(f"deep-confirm scene {sid} failed: {e}")
         segs = None
+        reason = "timeout" if "timed out" in str(e) else (
+            "missing" if "file not found" in str(e) else "decoder")
+        _meta_set(conn, "decode_failure", [sid, reason])
     cache[sid] = segs
     return segs
 
@@ -1137,9 +1197,18 @@ def _full_confirm(conn,cfg,ffmpeg,todo,results,dropped,cursor=0,cache=None,elaps
     blocked = {r[0] for r in conn.execute("SELECT scene_id FROM ignored_media")}
     ignored = set(map(tuple,conn.execute("SELECT lo,hi FROM ignored_pairs")))
     preview = Preview(conn)
+    import reconfirm
+    estimate = DecodeEstimate(conn, (pair for pair in todo[cursor:] if not blocked.intersection(pair)
+                              and tuple(sorted(pair)) not in ignored and (valid is None or set(pair)<=valid)), cache)
+    failures = {}
+    failed_pairs = []
+    for pair in todo[:cursor]:
+        if any(i in cache and not cache[i] for i in pair):
+            failed_pairs.append(pair)
+            failures.update({i:"unknown" for i in pair if i in cache and not cache[i]})
     stopped = None
     try:
-        _set_status(conn,phase="confirming",confirm_total=len(todo),confirmed=cursor,deep_scenes=len(cache))
+        _set_status(conn,phase="confirming",confirm_total=len(todo),confirmed=cursor,deep_scenes=len(cache),**estimate.fields())
         for i in range(cursor,len(todo)):
             a,b = todo[i]
             if limit and elapsed+time.monotonic()-start > limit:
@@ -1153,21 +1222,30 @@ def _full_confirm(conn,cfg,ffmpeg,todo,results,dropped,cursor=0,cache=None,elaps
                 stopped = "scene-budget"
                 cursor = i+1
                 continue
-            x = _deep_segments(conn,a,cfg,ffmpeg,cache)
-            y = _deep_segments(conn,b,cfg,ffmpeg,cache)
+            def deep(sid):
+                val = estimate.decode(sid, lambda: _deep_segments(conn,sid,cfg,ffmpeg,cache))
+                if not val and sid not in failures:
+                    failures[sid] = _failure_reason(conn,sid,val)
+                return val
+            x, y = deep(a), deep(b)
+            if not x or not y:
+                failed_pairs.append((a,b))
             res = None
             if x and y:
-                res = _match_pair(x,y,cfg)
+                res = _confirm_match(x,y,cfg)
                 if res:
                     results[a,b] = res
                 else:
                     results.pop((a,b),None)
             cursor = i+1
             preview.add(a,b,res,cursor,len(todo))
-            if cursor%5==0 or cursor==1 or _meta_get(conn,"pause_for"):
+            if cursor%5==0 or cursor<=5 or _meta_get(conn,"pause_for"):
                 _progress(0.92+0.07*cursor/max(1,len(todo)))
-                _set_status(conn,confirmed=cursor,deep_scenes=len(cache))
-        _set_status(conn,confirmed=cursor,deep_scenes=len(cache),confirmation_stop=stopped,cross_dropped=dropped)
+                _set_status(conn,confirmed=cursor,deep_scenes=len(cache),
+                            confirm_failed=len(failed_pairs), **estimate.fields())
+        reconfirm.save_report(conn,failed_pairs,failures,cfg,False)
+        _set_status(conn,confirmed=cursor,deep_scenes=len(cache),confirmation_stop=stopped,
+                    cross_dropped=dropped,confirm_failed=len(failed_pairs),**estimate.fields())
     except FullPause:
         _park_full(conn,_full_plan(conn,cfg,todo,results,dropped,cursor,cache,elapsed+time.monotonic()-start))
         raise ConfirmationParked()
@@ -1684,6 +1762,33 @@ def _occupied(st):
         (st.get("phase") in ("starting", "img-starting") and time.time() - st["started_at"] < 30))
 
 
+def action_retry_failed(args):
+    import reconfirm
+    conn = _connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        old = _meta_get(conn,"scan_status",{})
+        if not _SERVER_CONNECTION or _occupied(old) or old.get("phase") != "done":
+            raise PdcError("Wait for confirmation to finish")
+        report = reconfirm.report_for(conn, old)
+        sid = int(args.get("scene_id") or 0)
+        if not report or (sid and str(sid) not in report["reasons"]):
+            raise PdcError("No matching failure")
+        if args.get("started_at") != old.get("started_at"):
+            raise PdcError("Results changed. Refresh first.")
+        conn.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)",
+                     ("retry_request",json.dumps(dict(previous=old,report=report,scene_id=sid))))
+        _set_status(conn, phase="starting", running=True, retrying=True)
+        conn.commit()
+        try:
+            return dict(started=True,worker_pid=_spawn_worker(_SERVER_CONNECTION,"retry"))
+        except Exception:
+            _meta_set(conn,"scan_status",old)
+            raise
+    finally:
+        conn.close()
+
+
 def action_reconfirm(args):
     if not _SERVER_CONNECTION:
         raise PdcError("Stash connection required")
@@ -1774,6 +1879,9 @@ def action_scan_status(args):
         st = _meta_get(conn, "scan_status", {}) or {}
         st["pause_pending"] = bool(st.get("started_at") and _meta_get(conn, "pause_for") == st["started_at"])
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
+        if st.get("confirm_failed") and st.get("phase") == "done":
+            import reconfirm
+            st["failed_files"] = reconfirm.rows(conn, st)
         if st.get("parked"):
             st.update(running=True, paused=True, pause_pending=False)
             return st
@@ -2558,7 +2666,7 @@ def action_apply(args):
 # --------------------------------------------------------------------------- #
 # Scene enumeration (GraphQL)
 # --------------------------------------------------------------------------- #
-def _enumerate_scenes(server_connection):
+def _enumerate_scenes(server_connection, scene_ids=None):
     """Page through findScenes, returning lightweight scene descriptors.
 
     Each: {id, title, path, duration, oshash, phash, sprite_url, vtt_url}.
@@ -2576,6 +2684,14 @@ def _enumerate_scenes(server_connection):
       }
     }
     """
+    if scene_ids is not None:
+        ids = sorted(set(map(int,scene_ids)))
+        if not ids:
+            return []
+        if len(ids)>200:
+            return [s for n in range(0,len(ids),200)
+                    for s in _enumerate_scenes(server_connection,ids[n:n+200])]
+        query = query.replace("findScenes(filter:", "findScenes(scene_ids:"+json.dumps(ids)+", filter:")
     base = _stash_base_url(server_connection)
     out = []
     page = 1
@@ -2896,6 +3012,7 @@ ACTIONS = {
     "pause_video": action_pause,
     "reconfirm": action_reconfirm,
     "scan_status": action_scan_status,
+    "retry_failed": action_retry_failed,
     "results": action_results,
     "media_list": action_media_list,
     "review": action_review,
@@ -2955,6 +3072,10 @@ def main():
         if args.get("kind") in ("reconfirm", "resume"):
             sys.modules["partialdup"] = sys.modules[__name__]
             _recheck(_SERVER_CONNECTION, args["kind"] == "resume")
+        elif args.get("kind") == "retry":
+            sys.modules["partialdup"] = sys.modules[__name__]
+            import reconfirm
+            reconfirm.retry(_SERVER_CONNECTION)
         elif args.get("kind") == "resume_full":
             _worker_loop(_SERVER_CONNECTION, resume_full=True)
         elif args.get("kind") == "images":

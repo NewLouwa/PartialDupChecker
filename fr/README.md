@@ -4,7 +4,7 @@
 
 Retrouvez un extrait dans une vidéo plus longue, comparez deux montages côte à côte et repérez les images similaires. DupChecker complète la recherche de doublons intégrée à Stash. Il compare des images prélevées tout au long des vidéos pour vous amener directement aux passages communs.
 
-**Nouveau en 0.18.2** · La [corbeille](#corbeille-et-restauration) indique les jours restants et la date d’expiration de chaque fichier confirmé. La purge automatique est facultative et nécessite une tâche planifiée sur le serveur.
+**Nouveau en 0.19.0** · La confirmation estime le temps de décodage restant. Dépliez les paires non vérifiées pour retrouver les fichiers en échec et les réessayer séparément.
 
 ![Trois vidéos fictives avec les filtres ouverts et les miniatures masquées](../docs/images/review-fr.png)
 
@@ -29,11 +29,13 @@ Dans un groupe, A et B peuvent partager un passage, B et C un autre, sans que A 
 
 ## Installation dans Stash
 
+Si la source NewLouwa existe déjà, conservez son chemin et mettez à jour le plugin depuis **Plugins installés**. Attendez la fin de toute analyse.
+
 1. Ouvrez **Paramètres → Plugins** et ajoutez une source dans les plugins disponibles.
-2. Indiquez `PartialDup` comme nom et `partialdup` comme chemin local. Collez cette adresse dans le champ URL de la source.
+2. Indiquez `NewLouwa` comme nom et `newlouwa` comme chemin local. Collez cette adresse dans le champ URL de la source.
 
    ```text
-   https://raw.githubusercontent.com/NewLouwa/PartialDupChecker/source/index.yml
+   https://newlouwa.github.io/Stash-Plugins/index.yml
    ```
 
 3. Sélectionnez **Partial Duplicate Checker**, lancez l’installation et actualisez la page. Ouvrez **Partial Dup** dans le menu.

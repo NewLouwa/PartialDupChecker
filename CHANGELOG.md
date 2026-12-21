@@ -5,6 +5,12 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.0]
+
+Confirmation estimates the remaining decode time. Expand unverified pairs to see which files failed and retry them individually.
+
+Clips shorter than the sampling interval contribute their first frame. One frame alone cannot confirm a match in deep confirmation. The default minimum timeout is 600 s. Longer videos get 30 s plus a quarter of their duration, capped at 7,200 s unless the configured minimum is higher.
+
 ## [0.18.2]
 
 - Show days remaining and the expiry date for confirmed files in Trash.
