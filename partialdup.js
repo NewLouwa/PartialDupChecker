@@ -92,7 +92,7 @@
       ["p", "In the auto keep modes the KEEP item is never selectable, so you can't " +
         "delete the copy you're keeping (use the Keep button to change which copy that " +
         "is). In MANUAL mode nothing is protected - whatever you tick gets deleted. " +
-        "By default files are moved to Trash until you empty it. Restoring a file does not recover Stash metadata. " +
+        "By default files are moved to Trash until scheduled expiry or manual emptying. Restoring a file does not recover Stash metadata. " +
         "When temporary trash is off, deleting files is permanent."],
     ]},
     { t: "Settings - where", c: [
@@ -481,7 +481,7 @@
       return diff.length?tr("Missing or different on kept copy: ", "Données absentes ou différentes sur la copie conservée : ")+diff.map(k=>fieldLabels()[({studio:"studio_id",tags:"tag_ids",performers:"performer_ids"})[k]||k]||k).join(", "):"";
     };
     return e(ReviewDialog,{title:trash?tr("Move to temporary trash", "Déplacer vers la corbeille temporaire"):tr("Review permanent deletion", "Vérifier la suppression définitive"),close},
-      e("p",null,trash?tr("Files stay in DupChecker trash until you empty it. Stash entries and metadata are removed. Restore returns files only.", "Les fichiers restent dans la corbeille de DupChecker tant que vous ne la videz pas. Les fiches et métadonnées Stash seront supprimées. Seuls les fichiers pourront être restaurés."):tr("Checked scenes and their files will be permanently deleted from disk. Metadata is not transferred.", "Les scènes cochées et leurs fichiers seront définitivement supprimés du disque. Les métadonnées ne seront pas transférées.")),
+      e("p",null,trash?tr("Files stay in DupChecker trash until scheduled expiry or manual emptying. Stash entries and metadata are removed. Restore returns files only.", "Les fichiers restent dans la corbeille de DupChecker jusqu’à la purge programmée ou manuelle. Les fiches et métadonnées Stash seront supprimées. Seuls les fichiers pourront être restaurés."):tr("Checked scenes and their files will be permanently deleted from disk. Metadata is not transferred.", "Les scènes cochées et leurs fichiers seront définitivement supprimés du disque. Les métadonnées ne seront pas transférées.")),
       rows.map(row=>e("div",{className:"pdc-removal",key:row.id},
         e("input",{type:"checkbox","aria-label":tr("Delete #", "Supprimer #")+row.id,checked:checked.has(row.id),onChange:()=>{
           const n=new Set(checked); n.has(row.id)?n.delete(row.id):n.add(row.id);setChecked(n);
@@ -837,6 +837,16 @@
     const [filters,setFilters]=React.useState(defaultFilters);
     const reviewRanks = React.useRef(null);
     const [bin,setBin]=React.useState(null);
+    const [daysInput,setDaysInput]=React.useState("");
+    const [clock,setClock]=React.useState(0);
+    React.useEffect(()=>{
+      if(!bin)return;
+      const start=Date.now();
+      const tick=()=>setClock(bin.server_time+(Date.now()-start)/1000);
+      tick();
+      const timer=setInterval(tick,60000);
+      return ()=>clearInterval(timer);
+    },[bin]);
     const [imageReview,setImageReview]=React.useState(null);
     const [removal,setRemoval]=React.useState(null);
     const [blacklist,setBlacklist]=React.useState(null);
@@ -1195,12 +1205,27 @@
       finally{setBusy(false);}
     };
     const trash = cfg?.temporary_trash !== false;
+    const newDays=/^\d{1,4}$/.test(daysInput)?Number(daysInput):-1;
+    const dueText=x=>{
+      if(!x.ready)return tr("Protected","Protégé");
+      if(!bin.retention_days)return tr("No expiry","Sans expiration");
+      const end=x.at+bin.retention_days*86400;
+      const n=Math.ceil((end-(clock||bin.server_time))/86400);
+      const label=n<=0?tr("Due at next check","Échu · prochaine vérification"):
+        n+tr(n===1?" day left":" days left",n===1?" jour restant":" jours restants");
+      return label+" · "+new Date(end*1000).toLocaleString(locale());
+    };
     const trashAction = async (kind,key) => {
       if(busy) return;
+      if(kind==="retention" && newDays>0 && (!bin.retention_days || newDays<bin.retention_days)){
+        const due=bin.items.filter(x=>x.ready&&x.at+newDays*86400<=clock).length;
+        if(!window.confirm(tr("Apply to existing files? Already due for permanent deletion: ","Appliquer aux fichiers existants ? Déjà éligibles à la suppression définitive : ")+due))return;
+      }
       setBusy(true); setErr(null);
       try {
-        const result=await run("trash",{kind,key,token:bin?.token});
-        if(!result?.items) throw Error(tr("Unable to read trash. Refresh the page.", "Impossible de lire la corbeille. Actualisez la page."));
+        const result=await run("trash",{kind,key,token:bin?.token,...(kind==="retention"?{days:newDays,previous:bin.retention_days}:{})});
+        if(!result?.items) throw Error(tr("Unable to read trash. Refresh the page.","Impossible de lire la corbeille. Actualisez la page."));
+        setDaysInput(String(result.retention_days));
         setBin(result);
       } catch(ex) {setBin(null);setErr(ex.message||String(ex));}
       finally {setBusy(false);}
@@ -1376,7 +1401,7 @@
         trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
     return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.1" : "DupChecker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.18.2" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
           e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
         e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
@@ -1413,10 +1438,16 @@
       }}),
       bin && e(ReviewDialog,{title:tr("Temporary trash · ", "Corbeille temporaire · ")+bin.items.length+tr(" files", " fichiers"),close:()=>setBin(null)},
         trashSwitch(),
+        e("div",{className:"pdc-event"},
+          e("label",null,tr("Automatic purge after (days)","Purge automatique après (jours)"),
+            e("input",{className:"form-control form-control-sm",type:"number",min:0,max:3650,step:1,value:daysInput,disabled:busy,onChange:ev=>setDaysInput(ev.target.value)})),
+          e(Button,{size:"sm",disabled:busy||newDays<0||newDays>3650||newDays===bin.retention_days,onClick:()=>trashAction("retention")},tr("Save","Enregistrer"))),
+        e("p",null,tr("0 disables automatic purge. Expiry starts when a file enters trash and applies to existing files. Schedule pdc_retention.py on the server to purge expired files.","0 désactive la purge automatique. Le délai court depuis la mise en corbeille et concerne aussi les fichiers existants. Planifiez pdc_retention.py sur le serveur pour lancer la purge.")),
         running && !parked && e("p",null,tr("Restore and empty are available when the scan finishes or saves a checkpoint.", "Vous pourrez restaurer ou vider la corbeille à la fin de l’analyse ou après enregistrement de la pause.")),
         e("p",null,bin.items.length?tr("Restore puts the file back at its original path. Rescan in Stash to import it again. Original metadata is not restored.", "La restauration remet le fichier à son emplacement initial. Relancez une analyse dans Stash pour le réimporter. Les métadonnées d’origine ne sont pas restaurées."):tr("Trash is empty.", "La corbeille est vide.")),
         bin.items.map(x=>e("div",{className:"pdc-event",key:x.key},
           e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,x.kind+" #"+x.id+" · "+bytes(x.size)+" · "+new Date(x.at*1000).toLocaleString(locale())),
+            e("div",{className:"pdc-expiry text-info"},dueText(x)),
             e("div",null,x.path),!x.ready&&e("span",{className:"text-warning"},tr("Unconfirmed file · check before restoring", "Fichier non confirmé · vérifiez avant de restaurer"))),
           e(Button,{size:"sm",disabled:busy||videoLocked,onClick:()=>trashAction("restore",x.key)},tr("Restore file", "Restaurer le fichier")))),
         !!bin.items.length && e("div",{className:"pdc-confirm pdc-vhead"},
@@ -1638,5 +1669,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.18.1)`);
+  console.log(`${LOG} plugin loaded (v0.18.2)`);
 })();

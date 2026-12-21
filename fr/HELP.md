@@ -36,3 +36,23 @@ Dans **Images**, le filtre Exact exige des empreintes identiques. Strict accepte
 J et K parcourent les groupes, C ouvre la comparaison et les chiffres 1 à 9 choisissent la copie à conserver. Espace commande la lecture, les flèches déplacent la position de cinq secondes et Échap ferme la fenêtre.
 
 Si une scène manque, vérifiez le montage du fichier et les vignettes dans Stash. Si la langue ne reste pas enregistrée, vérifiez les autorisations de stockage local du navigateur. Pour les dépendances, consultez [Installation](SOURCE.md).
+
+## Purge planifiée
+
+Dans **Corbeille**, choisissez un délai de 1 à 3 650 jours. Zéro désactive l’expiration automatique. Le réglage est commun au serveur. Vérifiez les échéances des fichiers existants avant d’activer la purge. Chaque jour représente 24 heures depuis la mise en corbeille.
+
+Depuis le dossier du plugin installé, lancez la simulation avec le compte de Stash, dans le même environnement et avec le même `PDC_DB` ou dossier temporaire. Remplacez `/data` par la racine absolue de la bibliothèque contenant `.dupchecker-trash`. Sous Docker, utilisez le chemin du conteneur.
+
+```sh
+python3 pdc_retention.py --root /data
+```
+
+Contrôlez le délai `days`, les fichiers éligibles `eligible` et les entrées protégées `protected`. La simulation supprime toujours zéro fichier. Vérifiez la base et la bibliothèque visées. Prévoyez une tâche par racine de bibliothèque.
+
+**La suppression définitive** nécessite l’option `--apply`. Une fois la simulation vérifiée, adaptez les chemins et programmez cette commande toutes les heures avec cron ou le planificateur du système, dans le même environnement que Stash.
+
+```sh
+python3 /chemin/vers/partial_dup_checker/pdc_retention.py --root /data --apply
+```
+
+La purge est reportée si une analyse est en cours ou en pause enregistrée. Elle écarte les entrées non confirmées, les fichiers hors de la corbeille ciblée et les fichiers dont l’identité a changé. Consultez les champs `busy`, `protected` et `removed` du journal du planificateur. Un fichier échu reste en corbeille jusqu’à la prochaine purge réussie.

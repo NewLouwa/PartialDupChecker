@@ -43,39 +43,16 @@ with SLIM unset.
 ./build_source.sh
 ```
 
-Produces `dist/index.yml` and `dist/partial_dup_checker.zip` (the zip bundles the
-plugin plus its `_vendor/` Python deps, so the install is self-contained). Re-run
+Produces `dist/index.yml` and `dist/partial_dup_checker.zip` with any dependencies supplied in `_vendor/`. Re-run
 after any change and re-host - the version string includes a build stamp so Stash
 sees it as an update.
 
-## 2. Host `dist/` somewhere Stash can reach
+## 2. Host the package
 
-Stash sources are HTTP(S) URLs. Pick one:
+Serve only the contents of `dist/`. Stash must be able to download both files.
 
-- Quick test (same host): `cd dist && python3 -m http.server 89000` then add
-  `http://<host>:8900/index.yml`.
-- Durable, internal (recommended for the media-vm): run a tiny static file server
-  on the same Docker network as Stash, no auth in front, e.g. add to
-  `docker-compose.yml`:
-
-  ```yaml
-    pdc-source:
-      image: halverneus/static-file-server:latest
-      container_name: pdc-source
-      restart: unless-stopped
-      networks: [arr_net]
-      volumes:
-        - /opt/arr/pdc-source:/web:ro
-      environment:
-        - FOLDER=/web
-  ```
-
-  Copy `dist/*` into `/opt/arr/pdc-source/`, `docker compose up -d pdc-source`,
-  then the source URL is `http://pdc-source:8080/index.yml` (reachable from Stash
-  on `arr_net`; no Authelia in the way).
-
-- Public: commit `dist/` to a GitHub repo and use the raw/Pages URL, or serve it
-  behind Caddy on a path that bypasses Authelia (Stash must fetch it unauthenticated).
+- For a local test, run `python3 -m http.server 8900 --bind 127.0.0.1` from `dist/` and use `http://127.0.0.1:8900/index.yml`. This works when Stash and the server share a network namespace.
+- For Docker, mount `dist/` read-only in a static web server on the same private Docker network as Stash. Use the service name and internal port, for example `http://pdc-source:8080/index.yml`.
 
 ## 3. Add the source in Stash
 

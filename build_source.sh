@@ -17,7 +17,7 @@ mkdir -p dist
 # NOTE: never ship a `manifest` file in the zip - Stash's package manager writes
 # its own manifest into the install dir to track the package; shipping one breaks
 # the install. Bundle _vendor unless SLIM is set. See SOURCE.md for the wheel.
-FILES="partial_dup_checker.yml partialdup.py reconfirm.py partialdup.js partialdup.css README.md HELP.md SOURCE.md TECHNICAL.md CHANGELOG.md fr"
+FILES="partial_dup_checker.yml partialdup.py pdc_retention.py reconfirm.py partialdup.js partialdup.css README.md HELP.md SOURCE.md TECHNICAL.md CHANGELOG.md fr"
 [ -z "${SLIM:-}" ] && [ -d _vendor ] && FILES="$FILES _vendor"
 
 # zip with files at the archive root (Stash extracts into plugins/<id>/)

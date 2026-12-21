@@ -5,6 +5,12 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.18.2]
+
+- Show days remaining and the expiry date for confirmed files in Trash.
+- Configure 0–3650 days in the English or French interface. Zero keeps manual cleanup.
+- Include a dry-run cleanup helper for server scheduling. Installing the plugin alone does not schedule deletion.
+
 ## [0.18.1]
 
 - Add English and French controls, localized help and a per-browser language preference. English is the default.

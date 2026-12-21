@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.18.1"
+VERSION = "0.18.2"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -2210,6 +2210,17 @@ def _trash_snapshot():
     return entries, {"items": items, "token": token}
 
 
+def _retention_days(conn):
+    value = _meta_get(conn, "trash_retention_days", 0)
+    if type(value) is not int or not 0 <= value <= 3650:
+        raise PdcError("Invalid trash retention setting")
+    return value
+
+
+def _trash_view(conn, snapshot):
+    return dict(snapshot, retention_days=_retention_days(conn), server_time=time.time())
+
+
 def action_trash(args):
     conn = _connect()
     try:
@@ -2218,7 +2229,15 @@ def action_trash(args):
             entries, snapshot = _trash_snapshot()
             op = args.get("kind", "list")
             if op == "list":
-                return snapshot
+                return _trash_view(conn, snapshot)
+            if op == "retention":
+                days = args.get("days")
+                if type(days) is not int or not 0 <= days <= 3650:
+                    raise PdcError("Expected 0 to 3650 days")
+                if args.get("token") != snapshot["token"] or args.get("previous") != _retention_days(conn):
+                    raise PdcError("Trash or settings changed. Refresh first.")
+                _meta_set(conn, "trash_retention_days", days)
+                return _trash_view(conn, snapshot)
             if op not in ("restore","empty") or not entries or snapshot["token"] != args.get("token"):
                 raise PdcError("Trash changed. Review its contents again.")
             state = _meta_get(conn,"scan_status",{})
@@ -2236,7 +2255,7 @@ def action_trash(args):
                         raise PdcError("Trash file changed")
                     payload.unlink()
                 record.unlink()
-            return _trash_snapshot()[1]
+            return _trash_view(conn, _trash_snapshot()[1])
     finally:
         conn.close()
 

@@ -1,26 +1,66 @@
-# DupChecker pour Stash
+# Partial Duplicate Checker pour Stash
 
-[English](../README.md) · Français
+[English](../README.md) · **Français** · [Guide utilisateur](HELP.md) · [Nouveautés](CHANGELOG.md)
 
-DupChecker recherche les doublons vidéo, les extraits, les montages et les images proches. Il compare des empreintes réparties dans le temps afin de retrouver les passages communs. Vérifiez les résultats avant de supprimer un média.
+Retrouvez un extrait dans une vidéo plus longue, comparez deux montages côte à côte et repérez les images similaires. DupChecker complète la recherche de doublons intégrée à Stash. Il compare des images prélevées tout au long des vidéos pour vous amener directement aux passages communs.
 
-## Installation et langue
+**Nouveau en 0.18.2** · La [corbeille](#corbeille-et-restauration) indique les jours restants et la date d’expiration de chaque fichier confirmé. La purge automatique est facultative et nécessite une tâche planifiée sur le serveur.
 
-Dans Stash, ouvrez **Settings → Plugins → Available Plugins → Add Source**. Utilisez le nom `PartialDup`, le chemin local `partialdup` et l’adresse suivante.
+## Comment interpréter une correspondance ?
 
-```text
-https://raw.githubusercontent.com/NewLouwa/PartialDupChecker/source/index.yml
-```
+| Résultat | Exemple | À vérifier |
+| --- | --- | --- |
+| **Doublon** | Deux encodages couvrent la même vidéo du début à la fin. | Comparez la qualité de l’image, les pistes audio et les sous-titres. |
+| **Extrait** | Un clip de quatre minutes correspond aux minutes 12 à 16 d’une scène plus longue. | Regardez le début et la fin de chaque version pour repérer les différences. |
+| **Coupe / Montage** | Une compilation reprend des passages de plusieurs vidéos. | Vérifiez si des séquences inédites séparent les passages communs. |
 
-Installez **Partial Duplicate Checker**, puis ouvrez **Partial Dup**. Choisissez **Language → Français** en haut de page. L’anglais est utilisé par défaut. Pour revenir à l’anglais, choisissez **Langue → English**. Chaque navigateur mémorise son choix pour cette adresse Stash si le stockage local est autorisé.
+Dans un groupe, A et B peuvent partager un passage, B et C un autre, sans que A et C aient d’images en commun. **Comparez chaque fichier à la copie que vous comptez conserver.**
 
-Les noms des tâches dans Stash, certains diagnostics techniques et les données de la bibliothèque gardent leur langue d’origine.
+## Installation dans Stash
 
-## Premier tri
+1. Ouvrez **Paramètres → Plugins** et ajoutez une source dans les plugins disponibles.
+2. Indiquez `PartialDup` comme nom et `partialdup` comme chemin local. Collez cette adresse dans le champ URL de la source.
 
-1. Ouvrez **Vidéos → Analyser les vidéos**. Sélectionnez **Confirmer uniquement** pour vérifier les correspondances d’un index existant.
-2. Comparez les passages. Un groupe peut réunir des versions différentes. Choisissez **Conserver** sur la copie à protéger.
-3. Utilisez **Ignorer la sélection** pour exclure les vidéos des recherches futures sans supprimer les fichiers.
-4. Vérifiez les métadonnées avec **Fusionner**. Avant suppression, contrôlez les chemins et l’état de la corbeille. La restauration récupère le fichier seul.
+   ```text
+   https://raw.githubusercontent.com/NewLouwa/PartialDupChecker/source/index.yml
+   ```
 
-Consultez le [guide utilisateur](HELP.md), les [instructions d’installation](SOURCE.md), les [notes techniques](TECHNICAL.md) et les [nouveautés](CHANGELOG.md).
+3. Sélectionnez **Partial Duplicate Checker**, lancez l’installation et actualisez la page. Ouvrez **Partial Dup** dans le menu.
+4. Choisissez **Language → Français**. L’entrée du menu devient **Doublons**. Le navigateur mémorise ce choix pour cette instance de Stash.
+
+Python 3, FFmpeg et FFprobe doivent être accessibles dans l’environnement de Stash. Avec Docker, vérifiez leur présence dans le conteneur. Python utilise `requests`, `Pillow` et `numpy`. Le paquet propose une version de secours de NumPy pour Alpine x86-64 avec CPython 3.12. Consultez les [détails du paquet](SOURCE.md).
+
+<details>
+<summary>Installation manuelle et stockage persistant</summary>
+
+Depuis le dépôt, lancez `./install.ps1` sous Windows ou `./install.sh /chemin/vers/plugins` sous Linux ou macOS. Vous pouvez aussi copier le dossier du plugin dans `plugins/partial_dup_checker/`. Rechargez les plugins dans Stash, puis actualisez le navigateur.
+
+Dans un environnement Python classique, installez les dépendances avec `python3 -m pip install requests Pillow numpy`. Si FFmpeg ou FFprobe ne figure pas dans le chemin de recherche des exécutables, indiquez son emplacement dans les paramètres du plugin.
+
+Avant la première analyse, définissez `PDC_DB` avec le chemin absolu d’une base SQLite sur un stockage local persistant. Sinon, l’index utilise le dossier temporaire. Conservez le registre voisin `.trash` avec la base. Si un index existe déjà, préservez les deux avant tout changement de chemin.
+
+</details>
+
+## Examiner le premier groupe
+
+1. Lancez **Vidéos → Analyser les vidéos**. Par défaut, le mode **Hybride** présélectionne les candidats à partir des vignettes Stash, puis FFmpeg vérifie les passages communs. Les analyses suivantes réutilisent les empreintes des fichiers inchangés. **Confirmer uniquement** reprend un index existant.
+2. Cliquez sur **Comparer** pour synchroniser la lecture, puis sur **Conserver** pour protéger une copie. En mode **Manuel**, aucune copie n’est protégée automatiquement.
+3. Choisissez **Ignorer la paire** pour masquer un rapprochement ou **Ignorer la sélection** pour exclure des scènes des prochaines analyses. Revenez sur ces choix dans **Historique** ou **Médias ignorés**.
+4. Pour préserver les métadonnées, ouvrez **Fusionner** et choisissez les champs à transférer. **Supprimer la sélection** affiche un récapitulatif des chemins et des copies protégées.
+
+Pour une analyse longue, cliquez sur **Pause** et attendez **Progression enregistrée**. Videz la sélection avant de reprendre la confirmation. Pour les photos, ouvrez **Images** et vérifiez l’option de création de galeries avant l’analyse.
+
+## Corbeille et restauration
+
+> [!WARNING]
+> La restauration récupère uniquement le fichier à son emplacement initial. Stash supprime la fiche et ses métadonnées. Réanalysez le dossier après restauration. Vider la corbeille, purger les fichiers expirés ou supprimer sans corbeille est irréversible.
+
+| Objectif | Réglage |
+| --- | --- |
+| Conserver les fichiers jusqu’à la purge manuelle | Laissez **Utiliser la corbeille temporaire** activé et réglez le délai sur **0**. C’est le réglage initial. |
+| Conserver les fichiers 30 jours | Ouvrez **Corbeille**, saisissez **30** et enregistrez. Vérifiez les échéances, puis [testez et planifiez la purge](HELP.md#purge-planifiée). |
+| Récupérer un fichier | Cliquez sur **Corbeille → Restaurer le fichier** avant la purge, puis réanalysez son dossier. |
+
+Le délai court depuis la mise en corbeille. **Un changement de durée s’applique aussi aux fichiers déjà présents.** Réduire ce délai peut rendre certains fichiers supprimables dès le prochain contrôle.
+
+[Guide et raccourcis](HELP.md) · [Installation](SOURCE.md) · [Algorithme et index](TECHNICAL.md) · [Nouveautés](CHANGELOG.md)

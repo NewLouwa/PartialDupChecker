@@ -2,6 +2,12 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.18.2
+
+- Affichage des jours restants et de la date d’expiration dans la corbeille.
+- Délai de 0 à 3 650 jours configurable en français et en anglais. Zéro conserve la purge manuelle.
+- Ajout d’un outil de simulation et de purge à planifier sur le serveur. L’installation seule ne programme aucune suppression.
+
 ## 0.18.1
 
 - Interface anglaise par défaut et français configurable par navigateur.

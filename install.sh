@@ -7,11 +7,11 @@ set -euo pipefail
 
 PLUGIN_ID="partial_dup_checker"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FILES=(partial_dup_checker.yml manifest partialdup.py reconfirm.py partialdup.js partialdup.css)
+FILES=(partial_dup_checker.yml manifest partialdup.py pdc_retention.py reconfirm.py partialdup.js partialdup.css)
 DEFAULT_DIRS=("$HOME/.stash/plugins" "/root/.stash/plugins")
 
 echo "Running unit tests..."
-( cd "$SCRIPT_DIR" && python3 -m unittest test_partialdup ) || {
+( cd "$SCRIPT_DIR" && python3 -m unittest test_partialdup test_retention ) || {
   echo "tests failed — aborting"; exit 1; }
 
 if [[ "${1:-}" == *@* ]]; then

@@ -47,7 +47,8 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  if(args.action==="set_config")return {data:{runPluginOperation:args.config}};
  if(args.action==="trash"){
    if(args.kind==="empty")window.emptyToken=args.token;
-   return {data:{runPluginOperation:{items:args.kind==="list"?[{id:3,kind:"scene",key:"one",path:"example.mp4",size:123,at:1,ready:true}]:[],token:"snapshot"}}};
+   if(args.kind==="retention")window.days=args.days;
+   return {data:{runPluginOperation:{server_time:86401,retention_days:window.days??30,items:args.kind!=="empty"?[{id:3,kind:"scene",key:"one",path:"example.mp4",size:123,at:1,ready:true}]:[],token:"snapshot"}}};
  }
  if(args.action==="review" && args.kind!=="keep") ignored=args.kind==="ignore";
  if(args.action==="history")return {data:{runPluginOperation:{events:[],ignored:ignored?[[1,2]]:[]}}};
@@ -73,6 +74,10 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  assert.equal(await page.locator(".pdc-page").getAttribute("lang"),"fr");
  assert.equal(await page.evaluate(()=>localStorage.getItem("partial_dup_checker.language")),"fr");
  await click("Vider la sélection");
+ await click("Corbeille");
+ await page.getByText(/29 jours restants/).waitFor();
+ assert.equal(await page.getByLabel("Purge automatique après (jours)").inputValue(),"30");
+ await click("Fermer");
  await click("Médias ignorés");await page.getByText("Aucune vidéo ignorée.").waitFor();await click("Fermer");
  await page.locator(".pdc-tile").nth(1).getByText("Supprimer le fichier").click();
  await page.getByText("Mettre à la corbeille (1)").waitFor();await click("Fermer");
@@ -96,6 +101,11 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  assert(await page.evaluate(()=>window.usedTrash));
  await click("Trash");
  await page.getByText("example.mp4").waitFor();
+ await page.getByText(/29 days left/).waitFor();
+ await page.getByLabel("Automatic purge after (days)").fill("45");
+ await page.locator("dialog").getByRole("button",{name:"Save",exact:true}).click();
+ await page.getByText(/44 days left/).waitFor();
+ assert.equal(await page.evaluate(()=>window.days),45);
  await click("Empty trash (1)");
  await page.getByText("Trash is empty.").waitFor();
  assert.equal(await page.evaluate(()=>window.emptyToken),"snapshot");

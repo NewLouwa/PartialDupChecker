@@ -1,14 +1,12 @@
 name: Partial Duplicate Checker
 description: Finds duplicates Stash's whole-file phash misses - partial video matches (cuts, parts, montages) and near-duplicate images, plus auto-collecting similar images into galleries. Complements the built-in duplicate checker; never mutates the library unless you opt in.
-version: 0.18.1
+version: 0.18.2
 ui:
   javascript:
     - partialdup.js
   css:
     - partialdup.css
-# exec[0] is `python` for prod (Alpine python3.12). On the local Windows test
-# Stash, re-pin the deployed copy to the 3.11 interpreter, e.g.:
-#   - C:/Users/Louis/AppData/Local/Programs/Python/Python311/python.exe
+# Set the interpreter path below if Python is outside PATH.
 exec:
   - python
   - "{pluginDir}/partialdup.py"

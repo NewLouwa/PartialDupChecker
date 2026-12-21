@@ -109,3 +109,23 @@ Repeat the same command after interruption. The checkpoint stores fingerprints
 and pair results on disk. Changed index snapshots or settings require a fresh
 checkpoint. Failed decodes keep earlier matches. Results publish together at
 the end. No video is edited or deleted.
+
+## Scheduled cleanup
+
+Open **Trash** and set the retention period to 1–3650 days. Setting it to 0 disables automatic expiry. The setting is shared by the server. Review existing dates before enabling cleanup. The timer starts at the original move time and counts full 24-hour days.
+
+From the installed plugin folder, run this preview as the Stash user in the same environment, with the same `PDC_DB` or temporary directory. Replace `/data` with the absolute library root containing `.dupchecker-trash`. Use the container path in Docker.
+
+```sh
+python3 pdc_retention.py --root /data
+```
+
+Check `days`, `eligible` and `protected`. A preview always reports zero removals. Check that the selected database and library root match your installation. Run one job per library root.
+
+**Permanent deletion** requires adding `--apply`. Schedule the following command hourly with cron or your system scheduler only after verifying the preview. Replace the example paths and run inside the same environment as Stash.
+
+```sh
+python3 /path/to/partial_dup_checker/pdc_retention.py --root /data --apply
+```
+
+The job defers while a scan is running or parked. It skips unconfirmed records, files outside the selected trash directory and changed file identities. Check the scheduler logs for `busy`, `protected` and `removed`. A due file remains in trash until a successful cleanup.
