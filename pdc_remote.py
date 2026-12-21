@@ -1,4 +1,4 @@
-"""Private, read-only remote pHash protocol. No Stash credentials or media uploads."""
+"""Remote pHash over mutual TLS. File transfers require an explicit choice."""
 import hashlib
 import http.client
 import json
@@ -82,7 +82,8 @@ def validate(reply, payload):
     return [(i*payload["interval"], h) for i,h in enumerate(hashes)]
 
 
-def fetch(path, interval, duration, timeout):
+def fetch(path, interval, duration, timeout, access="shared"):
+    deadline = time.monotonic() + timeout
     endpoint,ctx = settings()
     file,name = relative(path, os.environ["PDC_REMOTE_ROOT"])
     payload = dict(protocol=PROTOCOL, name=name, identity=identity(file),
@@ -92,9 +93,33 @@ def fetch(path, interval, duration, timeout):
     try:
         session.connect()
         session.sock.settimeout(timeout)
-        session.request("POST","/v1/timeline",json.dumps(payload,allow_nan=False),
+        upload = access == "transfer"
+        if upload:
+            payload["name"] = "clip" + file.suffix.lower()
+        session.request("POST","/v1/prepare" if upload else "/v1/timeline",json.dumps(payload,allow_nan=False),
                         {"Content-Type":"application/json"})
         response = session.getresponse()
+        if upload:
+            if response.status != 200 or json.loads(response.read(256)) != {"ready": PROTOCOL} or session.sock is None:
+                raise OSError("Transfer unavailable")
+            size = payload["identity"][0]
+            with file.open("rb") as src:
+                session.putrequest("POST","/v1/upload")
+                session.putheader("Content-Type","application/octet-stream")
+                session.putheader("Content-Length",str(size))
+                session.endheaders()
+                left = size
+                while left:
+                    chunk = src.read(min(left, 262144))
+                    if not chunk:
+                        raise OSError("Short input")
+                    session.sock.settimeout(max(0.01, deadline-time.monotonic()))
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError()
+                    session.send(chunk)
+                    left -= len(chunk)
+            session.sock.settimeout(max(0.01, deadline-time.monotonic()))
+            response = session.getresponse()
         if response.status != 200:
             raise OSError("Decoder unavailable")
         result = validate(json.loads(response.read(4_000_001)),payload)
@@ -115,7 +140,7 @@ def attempt(path, interval, duration, timeout, report):
         report.backend="remote"
         report.threads=0
         report(0)
-        return fetch(path,interval,duration,min(timeout*0.75,900))
+        return fetch(path,interval,duration,min(timeout*0.75,900),getattr(report,"remote_access","shared"))
     except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException,OverflowError):
         _backoff=time.monotonic()+30
         return None

@@ -353,6 +353,7 @@ def _get_config(conn):
     # UI preferences must never invalidate a paused confirmation checkpoint.
     cfg.pop("temporary_trash", None)
     cfg.pop("acceleration", None)
+    cfg.pop("remote_access", None)
     return cfg
 
 
@@ -602,6 +603,11 @@ def _sprite_timeline(scene, server_connection):
     return timeline
 
 
+def _remote_access(conn):
+    value = (_meta_get(conn, "config", {}) or {}).get("remote_access")
+    return "transfer" if value == "transfer" else "shared"
+
+
 def _acceleration(conn):
     value = (_meta_get(conn, "config", {}) or {}).get("acceleration", "auto")
     return value if value in ("auto", "cpu", "off", "remote", "remote-hevc") else "cpu"
@@ -738,6 +744,7 @@ def _decode_progress(conn, sid, duration):
             "parallel":getattr(report,"parallel",False),
             "pid": os.getpid(), "updated_at": time.time()})
     report.acceleration = _acceleration(conn)
+    report.remote_access = _remote_access(conn)
     if report.acceleration=="remote-hevc":
         report.probe=_ffmpeg_paths(_meta_get(conn,"config",{}) or {})[1]
     report.duration = duration
@@ -1829,6 +1836,7 @@ def action_check(args):
 def _ui_settings(conn):
     cfg = _get_config(conn)
     cfg["acceleration"] = _acceleration(conn)
+    cfg["remote_access"] = _remote_access(conn)
     cfg["temporary_trash"] = (_meta_get(conn, "config", {}) or {}).get("temporary_trash", True) is not False
     return cfg
 
@@ -1856,11 +1864,13 @@ def action_set_config(args):
     updates = args.get("config") or {}
     if not isinstance(updates, dict):
         raise PdcError("config must be an object")
-    unknown = set(updates) - set(DEFAULT_CONFIG) - {"temporary_trash","acceleration"}
+    unknown = set(updates) - set(DEFAULT_CONFIG) - {"temporary_trash","acceleration","remote_access"}
     if unknown:
         raise PdcError(f"unknown config keys: {sorted(unknown)}")
     if "acceleration" in updates and updates["acceleration"] not in ("auto","cpu","off","remote","remote-hevc"):
         raise PdcError("Invalid acceleration mode")
+    if "remote_access" in updates and updates["remote_access"] not in ("shared","transfer"):
+        raise PdcError("Invalid remote access mode")
     if "temporary_trash" in updates and type(updates["temporary_trash"]) is not bool:
         raise PdcError("Expected a boolean for temporary_trash")
     budget = updates.get("max_deep_seconds", 0)

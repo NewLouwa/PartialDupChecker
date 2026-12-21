@@ -79,11 +79,39 @@ class Remote(unittest.TestCase):
     def test_remote_off_by_default(self):
         with patch.dict(os.environ,{"PDC_DB":str(self.root/"demo.sqlite")}):
             self.assertEqual(p.action_get_config({})["acceleration"],"auto")
+            self.assertEqual(p.action_get_config({})["remote_access"],"shared")
             db=p._connect()
             try:
                 initial=p._get_config(db)
                 cfg=p.action_set_config({"config":{"acceleration":"remote"}})
                 self.assertEqual(cfg["acceleration"],"remote")
+                self.assertEqual(p._decode_progress(db,1,4).remote_access,"shared")
+                p.action_set_config({"config":{"remote_access":"transfer"}})
+                self.assertEqual(p._decode_progress(db,1,4).remote_access,"transfer")
+                with self.assertRaises(p.PdcError):
+                    p.action_set_config({"config":{"remote_access":"auto"}})
+                self.assertEqual(p.action_get_config({})["acceleration"],"remote")
                 self.assertEqual(initial,p._get_config(db))
             finally:
                 db.close()
+
+    def test_transfer_cleanup(self):
+        import io, time
+        from unittest.mock import Mock
+        from remote import worker
+        req=dict(name="clip.mp4",identity=r.identity(self.file),interval=2,
+                 duration=4,timeout=60,protocol=r.PROTOCOL)
+        with patch.dict(os.environ,{"PDC_TRANSFER_MIB":"0"}):
+            with self.assertRaises(ValueError):
+                worker.capacity(req)
+        if os.name!="posix":
+            self.skipTest("Worker uses Linux tmpfs")
+        for data in (b"fixture",b"fi",b"changed"):
+            with patch.object(worker,"available",return_value=True), patch.object(
+                    worker.p,"_ffmpeg_timeline",side_effect=RuntimeError()) as decode:
+                with self.assertRaises((ValueError,RuntimeError)):
+                    worker.receive(req,io.BytesIO(data),Mock(),time.monotonic()+10)
+                if data==b"fixture":
+                    self.assertFalse(Path(decode.call_args.args[0]).exists())
+                else:
+                    decode.assert_not_called()

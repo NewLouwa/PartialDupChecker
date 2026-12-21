@@ -157,3 +157,12 @@ In **Settings → Video scan → Adaptive acceleration**, select **Remote NVIDIA
 The worker builds FFmpeg 8.0.1 with NVDEC for H.264 and HEVC, targeting 8-bit NV12. Other codecs and pixel formats, including 10-bit inputs, may fall back to CPU. The build downloads checksum-pinned sources and requires an NVIDIA driver compatible with Video Codec SDK 13. Match the Stash FFmpeg version and compare fingerprints on representative clips before enabling remote processing with an existing index. Different decoder builds can change duplicate classifications.
 
 **Remote GPU for HEVC only** checks the first video stream with FFprobe. Other codecs and unknown formats stay on the adaptive CPU path. The full remote option attempts all supported containers.
+
+### Remote GPU media access
+
+In **Settings → Video scan**, both remote acceleration options use the same access selector.
+
+- **Internal** (default) uses the read-only share described above. No video is uploaded. A missing or mismatched file falls back to local CPU.
+- **Encrypted temporary transfer** is opt-in. The client sends one whole file over mutual TLS after the worker accepts its size. The worker receives a generic filename and removes the temporary file after processing or failure. For transfer-only setups omit `PDC_MEDIA` and use an empty `remote/empty` directory. Keep `PDC_REMOTE_ROOT` on Stash to restrict eligible files.
+
+Compose uses a temporary filesystem with a 1 GiB per-file limit. Larger files stay local. To raise the limit, set `PDC_TRANSFER_MIB`, `PDC_TMP_SIZE` and `PDC_MEMORY` together, leaving room for decoding. Set `PDC_TRANSFER_MIB=0` to reject all transfers. The time budget includes upload. Use a private, trusted worker in either mode.

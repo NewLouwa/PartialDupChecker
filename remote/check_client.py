@@ -28,6 +28,12 @@ assert report.acceleration=="remote"
 a=p._ffmpeg_timeline(demo,2,"ffmpeg",90,report)
 print("plugin",report.backend,len(a))
 assert report.backend=="remote"
+assert report.remote_access=="shared"
+p.action_set_config(dict(config=dict(remote_access="transfer")))
+report=p._decode_progress(db,1,60)
+assert p._ffmpeg_timeline(demo,2,"ffmpeg",90,report)==a and report.backend=="remote"
+p.action_set_config(dict(config=dict(remote_access="shared")))
+report=p._decode_progress(db,1,60)
 os.environ["PDC_REMOTE_URL"]="https://127.0.0.1:19443"
 b=p._ffmpeg_timeline(demo,2,"ffmpeg",90,report)
 assert a==b and report.backend=="cpu-fallback"

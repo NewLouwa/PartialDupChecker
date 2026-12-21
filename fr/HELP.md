@@ -84,3 +84,12 @@ Dans **Réglages → Analyse vidéo → Accélération adaptative**, sélectionn
 Le service compile FFmpeg 8.0.1 avec NVDEC pour le H.264 et le HEVC en NV12 sur 8 bits. Les autres codecs et formats, notamment les sources 10 bits, peuvent revenir au CPU. La construction vérifie les sommes de contrôle des sources téléchargées. Le pilote NVIDIA doit être compatible avec le Video Codec SDK 13. Utilisez la même version de FFmpeg que Stash et comparez les empreintes sur des extraits représentatifs avant d’activer le traitement distant avec un index existant. Des compilations différentes peuvent modifier le classement des doublons.
 
 **GPU distant pour HEVC uniquement** vérifie le premier flux vidéo avec FFprobe. Les autres codecs et les formats inconnus restent sur le CPU adaptatif. Le mode distant général tente tous les conteneurs pris en charge.
+
+### Accès aux vidéos du GPU distant
+
+Dans **Réglages → Analyse vidéo**, les deux options d’accélération distante utilisent le même sélecteur d’accès.
+
+- **Interne** (par défaut) utilise le partage en lecture seule décrit ci-dessus. Aucune vidéo n’est envoyée par le plugin. Si le fichier est absent ou différent, le CPU local prend le relais.
+- **Transfert temporaire chiffré** nécessite un choix explicite. Le client envoie un fichier entier à la fois via TLS mutuel après validation de sa taille par le service. Le fichier reçoit un nom générique et le service le supprime après traitement ou échec. Pour utiliser uniquement le transfert, omettez `PDC_MEDIA` et créez un répertoire vide `remote/empty`. Conservez `PDC_REMOTE_ROOT` côté Stash pour limiter les fichiers admissibles.
+
+Docker Compose utilise un système de fichiers temporaire avec une limite de 1 Gio par vidéo. Les fichiers plus grands restent sur le CPU local. Pour relever la limite, ajustez ensemble `PDC_TRANSFER_MIB`, `PDC_TMP_SIZE` et `PDC_MEMORY` en prévoyant de la mémoire pour le décodage. Pour refuser tout transfert, réglez `PDC_TRANSFER_MIB=0`. Le délai de traitement inclut le transfert. Utilisez un service privé de confiance dans les deux modes.

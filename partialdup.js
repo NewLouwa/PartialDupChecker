@@ -297,7 +297,11 @@
         ["remote",tr("Remote NVIDIA GPU · optional worker","GPU NVIDIA distant · service optionnel")],
         ["cpu",tr("Adaptive CPU only","CPU adaptatif uniquement")],
         ["off",tr("Off · FFmpeg defaults","Désactivée · réglages FFmpeg")]],
-      help:tr("Remote mode needs a trusted worker, TLS and a shared read-only library. Falls back to CPU.","Le GPU distant requiert le service, TLS et une bibliothèque partagée en lecture seule. Repli sur CPU.") },
+      help:tr("Remote modes require a trusted worker and mutual TLS. Falls back to CPU.","Le GPU distant requiert un service de confiance et TLS mutuel. Repli sur CPU.") },
+    { g: tr("Video scan", "Analyse vidéo"), k:"remote_access", label:tr("Remote GPU media access","Accès aux vidéos du GPU distant"), type:"select", opts:[
+        ["shared",tr("Internal · read shared files directly (default)","Interne · lecture directe du partage (par défaut)")],
+        ["transfer",tr("Encrypted temporary transfer","Transfert temporaire chiffré")]],
+      help:tr("Internal never uploads a video. Transfer sends one file at a time and removes it after processing. Unavailable files stay on CPU.","En interne, aucune copie vidéo. Le transfert envoie un fichier à la fois et le supprime après traitement. En cas d’échec, le CPU prend le relais.") },
     { g: tr("Video scan", "Analyse vidéo"), k: "deep_interval_s", label: tr("Deep sampling interval (s)", "Intervalle d’échantillonnage (s)"), type: "number", min: 0.5, max: 30, step: 0.5,
       help: tr("ffmpeg sampling cadence; lower = finer matches, slower scan", "Réduire l’intervalle améliore la précision et ralentit l’analyse.") },
     { g: tr("Video scan", "Analyse vidéo"), k: "min_match_seconds", label: tr("Min match length (s)", "Durée minimale commune (s)"), type: "number", min: 0, max: 300, step: 1,

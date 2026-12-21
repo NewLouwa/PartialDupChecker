@@ -10,13 +10,15 @@ services:
     security_opt: [no-new-privileges:true]
     pids_limit: 192
     cpus: 2
-    mem_limit: 1800m
+    mem_limit: ${PDC_MEMORY:-2600m}
+    environment:
+      PDC_TRANSFER_MIB: ${PDC_TRANSFER_MIB:-1024}
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=160m
+      - /tmp:rw,noexec,nosuid,size=${PDC_TMP_SIZE:-1100m}
     ports:
       - "${PDC_BIND_IP:?private IP required}:9443:9443"
     volumes:
-      - "${PDC_MEDIA:?read-only media root required}:/media:ro"
+      - "${PDC_MEDIA:-./empty}:/media:ro"
       - "${PDC_SERVER_TLS:?server certificate directory required}:/tls:ro"
     deploy:
       resources:

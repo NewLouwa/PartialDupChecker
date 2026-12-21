@@ -222,6 +222,12 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
    assert.equal(await language.inputValue(),"fr");
    await click("Réglages");
    await page.getByText("Réglages du plugin").waitFor();
+   const access=page.locator('.pdc-settings select:has(option[value="transfer"])');
+   await access.waitFor();
+   assert.equal(await access.inputValue(),"shared");
+   await access.selectOption("transfer");
+   assert.equal(await access.inputValue(),"transfer");
+   await access.selectOption("shared");
    await page.locator(".pdc-settings").getByText("Fermer").click();
    await language.selectOption("en");
    const first=page.locator(".pdc-video-group").first();
