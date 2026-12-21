@@ -6,6 +6,17 @@ Find clips inside longer videos, compare different edits side by side, and revie
 
 **New in 0.18.2** · [Trash retention](#trash-and-recovery) shows the days remaining and the expiry date for each confirmed file. Automatic deletion is opt-in and requires a server schedule.
 
+![Three sample videos with filters expanded and thumbnails hidden](docs/images/review-en.png)
+
+*Stash 0.32.1 in Docker with simulated data and thumbnails masked for this demo.*
+
+<details>
+<summary>Watch the filters and trash demo</summary>
+
+![Opening filters, setting a 90% threshold and checking the days remaining in the trash](docs/images/demo-en.gif)
+
+</details>
+
 ## What does a match mean?
 
 | Result | Example | What to check |
@@ -62,5 +73,7 @@ For a long scan, click **Pause** and wait for **Checkpoint saved**. Clear any se
 | Recover a file | Open **Trash → Restore file** before the purge runs, then scan its folder. |
 
 The countdown starts when the file enters trash. **Changing the period also affects existing files.** Shortening it can make older items eligible at the next scheduled check.
+
+![Trash with 30-day retention and expiry dates for three sample files](docs/images/trash-en.png)
 
 [Review shortcuts and scan modes](HELP.md) · [Packaging](SOURCE.md) · [Algorithm and index](TECHNICAL.md) · [Changelog](CHANGELOG.md)

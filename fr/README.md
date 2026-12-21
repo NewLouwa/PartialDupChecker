@@ -6,6 +6,17 @@ Retrouvez un extrait dans une vidéo plus longue, comparez deux montages côte �
 
 **Nouveau en 0.18.2** · La [corbeille](#corbeille-et-restauration) indique les jours restants et la date d’expiration de chaque fichier confirmé. La purge automatique est facultative et nécessite une tâche planifiée sur le serveur.
 
+![Trois vidéos fictives avec les filtres ouverts et les miniatures masquées](../docs/images/review-fr.png)
+
+*Stash 0.32.1 sous Docker, données simulées et miniatures masquées pour cette démonstration.*
+
+<details>
+<summary>Voir la démo animée des filtres et de la corbeille</summary>
+
+![Ouverture des filtres, saisie du seuil de 90 % et consultation des jours restants dans la corbeille](../docs/images/demo-fr.gif)
+
+</details>
+
 ## Comment interpréter une correspondance ?
 
 | Résultat | Exemple | À vérifier |
@@ -62,5 +73,7 @@ Pour une analyse longue, cliquez sur **Pause** et attendez **Progression enregis
 | Récupérer un fichier | Cliquez sur **Corbeille → Restaurer le fichier** avant la purge, puis réanalysez son dossier. |
 
 Le délai court depuis la mise en corbeille. **Un changement de durée s’applique aussi aux fichiers déjà présents.** Réduire ce délai peut rendre certains fichiers supprimables dès le prochain contrôle.
+
+![Corbeille avec un délai de 30 jours et les échéances de trois fichiers fictifs](../docs/images/trash-fr.png)
 
 [Guide et raccourcis](HELP.md) · [Installation](SOURCE.md) · [Algorithme et index](TECHNICAL.md) · [Nouveautés](CHANGELOG.md)
