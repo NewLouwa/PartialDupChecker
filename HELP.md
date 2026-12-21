@@ -160,6 +160,8 @@ The worker builds FFmpeg 8.0.1 with NVDEC for H.264 and HEVC, targeting 8-bit NV
 
 ### Remote GPU media access
 
+For Stash running with its default home directory, you can skip the three environment variables. Put `ca.crt`, `client.crt`, `client.key` and a private `client.json` containing `{"url":"https://gpu.example.internal:9443","root":"/data"}` in `~/.stash/plugin-data/partial_dup_checker/remote/` inside the Stash container. Restrict access to the Stash account. Keep these files outside the plugin package. If any of the three environment variables is set, all three are required.
+
 In **Settings → Video scan**, both remote acceleration options use the same access selector.
 
 - **Internal** (default) uses the read-only share described above. No video is uploaded. A missing or mismatched file falls back to local CPU.

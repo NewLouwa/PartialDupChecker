@@ -58,12 +58,24 @@ def mapped(root, name):
     return path
 
 
-def settings():
-    endpoint = urlsplit(os.environ["PDC_REMOTE_URL"])
+def connection_options():
+    if any(key in os.environ for key in ("PDC_REMOTE_URL","PDC_REMOTE_TLS","PDC_REMOTE_ROOT")):
+        return os.environ["PDC_REMOTE_URL"], Path(os.environ["PDC_REMOTE_TLS"]), os.environ["PDC_REMOTE_ROOT"]
+    directory = Path.home()/".stash"/"plugin-data"/"partial_dup_checker"/"remote"
+    cfg = json.loads((directory/"client.json").read_text(encoding="utf-8"))
+    if not isinstance(cfg,dict) or not all(isinstance(cfg.get(k),str) and cfg[k] for k in ("url","root")):
+        raise ValueError("Invalid worker configuration")
+    if not Path(cfg["root"]).is_absolute():
+        raise ValueError("Expected an absolute media root")
+    return cfg["url"], directory, cfg["root"]
+
+
+def settings(options=None):
+    url,tls,_ = options or connection_options()
+    endpoint = urlsplit(url)
     if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
             or endpoint.path not in ("","/") or endpoint.query or endpoint.fragment):
         raise ValueError("Expected HTTPS origin")
-    tls = Path(os.environ["PDC_REMOTE_TLS"])
     ctx = ssl.create_default_context(cafile=str(tls/"ca.crt"))
     ctx.load_cert_chain(str(tls/"client.crt"), str(tls/"client.key"))
     return endpoint, ctx
@@ -84,8 +96,9 @@ def validate(reply, payload):
 
 def fetch(path, interval, duration, timeout, access="shared"):
     deadline = time.monotonic() + timeout
-    endpoint,ctx = settings()
-    file,name = relative(path, os.environ["PDC_REMOTE_ROOT"])
+    options = connection_options()
+    endpoint,ctx = settings(options)
+    file,name = relative(path, options[2])
     payload = dict(protocol=PROTOCOL, name=name, identity=identity(file),
                    interval=interval, duration=duration, timeout=timeout)
     session = http.client.HTTPSConnection(endpoint.hostname, endpoint.port or 9443,

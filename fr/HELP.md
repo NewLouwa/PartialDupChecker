@@ -87,6 +87,8 @@ Le service compile FFmpeg 8.0.1 avec NVDEC pour le H.264 et le HEVC en NV12 sur 
 
 ### Accès aux vidéos du GPU distant
 
+Avec le répertoire personnel par défaut de Stash, vous pouvez omettre les trois variables d’environnement. Placez `ca.crt`, `client.crt`, `client.key` et un fichier privé `client.json` contenant `{"url":"https://gpu.example.internal:9443","root":"/data"}` dans `~/.stash/plugin-data/partial_dup_checker/remote/` à l’intérieur du conteneur Stash. Réservez l’accès au compte Stash. Conservez ces fichiers hors du dossier du plugin. Si une des trois variables est définie, les trois sont obligatoires.
+
 Dans **Réglages → Analyse vidéo**, les deux options d’accélération distante utilisent le même sélecteur d’accès.
 
 - **Interne** (par défaut) utilise le partage en lecture seule décrit ci-dessus. Aucune vidéo n’est envoyée par le plugin. Si le fichier est absent ou différent, le CPU local prend le relais.

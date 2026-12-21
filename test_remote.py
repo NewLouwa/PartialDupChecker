@@ -20,6 +20,20 @@ class Remote(unittest.TestCase):
         self.addCleanup(setattr,r,"_backoff",r._backoff)
         r._backoff=0
 
+    def test_private_settings(self):
+        with patch.object(Path,"home",return_value=self.root), patch.dict(os.environ,{},clear=True):
+            folder=self.root/".stash/plugin-data/partial_dup_checker/remote"
+            folder.mkdir(parents=True)
+            cfg=folder/"client.json"
+            cfg.write_text(json.dumps({"url":"https://worker","root":str(self.root)}))
+            self.assertEqual(r.connection_options(),("https://worker",folder,str(self.root)))
+            cfg.write_text('{"url":"https://worker","root":"relative"}')
+            with self.assertRaises(ValueError):
+                r.connection_options()
+            os.environ["PDC_REMOTE_URL"]="https://example.invalid"
+            with self.assertRaises(KeyError):
+                r.connection_options()
+
     def test_root(self):
         self.assertEqual(r.mapped(self.root,"short.mp4"),self.file.resolve())
         for s in ("","../short.mp4","/short.mp4","a//short.mp4","a/./short.mp4","a\\short.mp4"):
