@@ -4,7 +4,7 @@
 
 Retrouvez un extrait dans une vidéo plus longue, comparez deux montages côte à côte et repérez les images similaires. DupChecker complète la recherche de doublons intégrée à Stash. Il compare des images prélevées tout au long des vidéos pour vous amener directement aux passages communs.
 
-**Nouveau en 0.19.0** · La confirmation estime le temps de décodage restant. Dépliez les paires non vérifiées pour retrouver les fichiers en échec et les réessayer séparément.
+**Nouveau en 0.20.0** · Dans **Réglages → Analyse vidéo → Accélération adaptative**, choisissez **Auto**, **CPU adaptatif uniquement** ou **Désactivée**. Le mode auto est activé par défaut. Il essaie le décodage matériel lorsqu’un périphérique compatible est visible et reprend sur CPU si le pilote refuse le fichier et que le délai le permet.
 
 ![Trois vidéos fictives avec les filtres ouverts et les miniatures masquées](../docs/images/review-fr.png)
 

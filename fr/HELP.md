@@ -62,3 +62,11 @@ La purge est reportée si une analyse est en cours ou en pause enregistrée. Ell
 Les clips plus courts que l’intervalle fournissent leur première image. Une seule image ne valide pas une correspondance en confirmation approfondie. Le délai FFmpeg est au minimum de 600 s par défaut. Pour les vidéos longues, le plugin prévoit 30 s plus un quart de la durée, avec un plafond de 7 200 s sauf minimum configuré plus élevé.
 
 Après trois décodages réussis, l’estimation pondère les fichiers restants par durée et exclut le cache. Elle ne couvre pas la publication finale des résultats. À la fin de la confirmation, ouvrez **Paires non vérifiées** puis **Réessayer** ou **Réessayer tous les fichiers en échec**. Un nouvel essai peut aussi décoder le second fichier de la paire. Les paires ignorées, modifiées ou déjà traitées manuellement sont protégées. Les anciens journaux donnent parfois une cause approximative.
+
+## Accélération adaptative
+
+Dans **Réglages → Analyse vidéo → Accélération adaptative**, choisissez **Auto**, **CPU adaptatif uniquement** ou **Désactivée**. Le mode auto est activé par défaut. Il essaie le décodage matériel lorsqu’un périphérique compatible est visible et reprend sur CPU si le pilote refuse le fichier et que le délai le permet.
+
+Sous Linux, le plugin vérifie la charge, la mémoire disponible, la pression sur les ressources et les limites Docker entre deux décodages. Il peut traiter les deux fichiers non mis en cache d’une même paire en parallèle avec au moins six processeurs disponibles et 3 Gio libres si la charge est faible. Le mode désactivé conserve le comportement standard de FFmpeg. La vitesse affichée indique les secondes de vidéo décodées par seconde écoulée. Elle varie selon le fichier.
+
+Pour le GPU, FFmpeg doit prendre en charge VAAPI ou CUDA. Le périphérique de rendu Linux ou NVIDIA et les pilotes doivent être accessibles dans le conteneur Stash. Le plugin ne change ni les permissions ni la configuration Docker. Les formats incompatibles avec le transfert NV12 utilisent le CPU. Les empreintes et les comparaisons restent sur CPU. Les réglages de performance ne modifient pas la signature des points de contrôle.

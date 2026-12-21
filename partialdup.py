@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.19.0"
+VERSION = "0.20.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -352,6 +352,7 @@ def _get_config(conn):
     cfg.update(_native_settings())
     # UI preferences must never invalidate a paused confirmation checkpoint.
     cfg.pop("temporary_trash", None)
+    cfg.pop("acceleration", None)
     return cfg
 
 
@@ -601,12 +602,131 @@ def _sprite_timeline(scene, server_connection):
     return timeline
 
 
+def _acceleration(conn):
+    value = (_meta_get(conn, "config", {}) or {}).get("acceleration", "auto")
+    return value if value in ("auto", "cpu", "off") else "cpu"
+
+
+def _resources():
+    """Conservative Linux host and cgroup v2 budget. Unknown capacity never enables parallelism."""
+    from pathlib import Path
+    def read(name):
+        return Path(name).read_text().strip()
+    def pressure(kind):
+        return float(read("/proc/pressure/"+kind).split("avg10=")[1].split()[0])
+    try:
+        cores = len(os.sched_getaffinity(0))
+        mem = int(read("/proc/meminfo").split("MemAvailable:")[1].split()[0])*1024
+        root = Path("/sys/fs/cgroup")
+        if not (root/"cgroup.controllers").exists():
+            return None
+        rel = next(x[3:] for x in read("/proc/self/cgroup").splitlines() if x.startswith("0::"))
+        group = (root/rel.lstrip("/")).resolve()
+        if not group.is_relative_to(root) or not group.is_dir():
+            return None
+        while True:
+            if (group/"cpu.max").exists():
+                limit, period = read(group/"cpu.max").split()
+                if limit!="max":
+                    cores=min(cores,max(1,int(limit)//int(period)))
+            if (group/"memory.max").exists():
+                limit=read(group/"memory.max")
+                if limit!="max":
+                    mem=min(mem,int(limit)-int(read(group/"memory.current")))
+            if group==root:
+                break
+            group=group.parent
+        return cores, mem, os.getloadavg()[0], pressure("cpu"), pressure("memory"), pressure("io")
+    except (AttributeError, OSError, StopIteration, IndexError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _budget(metrics):
+    # Threads per decoder, maximum simultaneous decoders. Leave capacity for Stash.
+    if not metrics:
+        return 2,1
+    cores,mem,load,cpu,ram,io=metrics
+    if cores<=2 or mem<1024**3 or ram>=1 or io>=10:
+        return 1,1
+    if cpu>=10 or load>=cores*.7:
+        return 2,1
+    if cores>=6 and mem>=3*1024**3 and load<=cores*.45 and cpu<3 and ram<.2 and io<2:
+        return 2,2
+    return min(4,max(1,cores//2)),1
+
+
+def _gpu_devices():
+    import glob
+    if os.access("/dev/nvidiactl",os.R_OK|os.W_OK) and glob.glob("/dev/nvidia[0-9]*"):
+        yield ("cuda","0")
+    for node in sorted(glob.glob("/dev/dri/renderD*")):
+        if os.access(node,os.R_OK|os.W_OK):
+            yield ("vaapi",node)
+
+
+_GPU_METHODS={}
+def _gpu(ffmpeg):
+    import subprocess
+    devices=list(_gpu_devices())
+    if not devices:
+        return None
+    if ffmpeg not in _GPU_METHODS:
+        try:
+            result=subprocess.run([ffmpeg,"-hide_banner","-hwaccels"],
+                                  capture_output=True,text=True,timeout=4,check=True)
+            _GPU_METHODS[ffmpeg]=set(result.stdout.split())
+        except (OSError,ValueError,subprocess.SubprocessError):
+            _GPU_METHODS[ffmpeg]=set()
+    return next((d for d in devices if d[0] in _GPU_METHODS[ffmpeg]),None)
+
+
+def _adaptive_run(cmd, timeout, report):
+    import subprocess
+    mode=getattr(report,"acceleration","off")
+    if mode=="off":
+        return _run_decoder(cmd,timeout,report)
+    threads,_=_budget(_resources())
+    if getattr(report,"parallel",False):
+        threads=min(threads,2)
+    report.threads=threads
+    report.backend="cpu"
+    cmd=[cmd[0],"-threads",str(threads),"-filter_threads","1",*cmd[1:-1],
+         "-threads","1",cmd[-1]]
+    device=_gpu(cmd[0]) if mode=="auto" and not getattr(report,"parallel",False) else None
+    if device:
+        api,node=device
+        hw=[cmd[0],"-hwaccel",api,"-hwaccel_device",node,"-hwaccel_output_format",api,*cmd[1:]]
+        i=hw.index("-vf")+1
+        # Require actual hardware frames. Unsupported formats fall back rather than
+        # silently reporting a software decode as GPU accelerated.
+        hw[i]="hwdownload,format=nv12,"+hw[i]
+        report.backend=api
+        start=time.perf_counter()
+        try:
+            result=_run_decoder(hw,timeout,report)
+            if result.returncode==0 and len(result.stdout)>=1024:
+                return result
+        except (OSError,subprocess.TimeoutExpired):
+            pass
+        timeout-=time.perf_counter()-start
+        if timeout<=0:
+            raise subprocess.TimeoutExpired(cmd,0)
+        report.backend="cpu-fallback"
+    return _run_decoder(cmd,timeout,report)
+
+
 def _decode_progress(conn, sid, duration):
     """Report FFmpeg output position independently of cooperative pause points."""
+    started=time.perf_counter()
     def report(position):
+        elapsed=time.perf_counter()-started
         _meta_set(conn, "decode_progress", None if position is None else {
             "scene_id": sid, "seconds": position, "duration": duration,
+            "speed":round(position/elapsed,1) if position and elapsed>=1 else None,
+            "backend":getattr(report,"backend","default"),"threads":getattr(report,"threads",0),
+            "parallel":getattr(report,"parallel",False),
             "pid": os.getpid(), "updated_at": time.time()})
+    report.acceleration = _acceleration(conn)
     report.duration = duration
     return report
 
@@ -687,7 +807,7 @@ def _ffmpeg_timeline(path, interval_s, ffmpeg, timeout=600, report=None):
     elif not duration:
         cmd[cmd.index("-vf")+1] = f"fps=1/{interval_s}:round=up,scale=32:32,format=gray"
     try:
-        proc = _run_decoder(cmd, timeout, report)
+        proc = _adaptive_run(cmd, timeout, report)
     except subprocess.TimeoutExpired:
         raise PdcError(f"ffmpeg timed out after {timeout}s: {path}")
     if proc.returncode != 0:
@@ -1015,6 +1135,35 @@ class DecodeEstimate:
         self.unknown = sum(not durations.get(i) for i in ids)
         self.elapsed = self.decoded = self.samples = 0
 
+    def pair(self,conn,a,b,cfg,ffmpeg,deep):
+        """Only parallelize two new inputs of this exact pair, never queue ahead."""
+        if (a==b or a not in self.pending or b not in self.pending or
+                _acceleration(conn)=="off" or _budget(_resources())[1]<2 or
+                _meta_get(conn,"pause_for") or (_acceleration(conn)=="auto" and _gpu(ffmpeg))):
+            return deep(a),deep(b)
+        row=conn.execute("SELECT path,duration FROM scenes WHERE scene_id=?",(b,)).fetchone()
+        if not row or not os.path.isfile(row["path"] or ""):
+            return deep(a),deep(b)
+        from concurrent.futures import ThreadPoolExecutor
+        path,duration=row
+        def second():
+            # No SQLite or shared cache access from the decoder thread.
+            def progress(position):
+                pass
+            progress.duration=duration
+            progress.acceleration="cpu"
+            progress.parallel=True
+            timeline=_ffmpeg_timeline(path,cfg["deep_interval_s"],ffmpeg,
+                                      _decode_timeout(cfg,duration),progress)
+            return [(i,t,h) for i,(t,h) in enumerate(timeline)]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            self.partner=b
+            self.future=pool.submit(second)
+            try:
+                return deep(a),deep(b)
+            finally:
+                self.partner=self.future=None
+
     def decode(self, sid, fn):
         start = time.perf_counter()
         value = fn()
@@ -1046,16 +1195,30 @@ def _confirm_match(x, y, cfg):
     return _match_pair(x,y,cfg) if min(len(x),len(y))>=2 else None
 
 
-def _deep_segments(conn, sid, cfg, ffmpeg, cache):
+def _estimated_segments(estimate,conn,sid,cfg,ffmpeg,cache):
+    args=(conn,sid,cfg,ffmpeg,cache)
+    if getattr(estimate,"partner",None):
+        return _deep_segments(*args,estimate=estimate)
+    return _deep_segments(*args)
+
+
+def _deep_segments(conn, sid, cfg, ffmpeg, cache, estimate=None):
     """Deep-fingerprint a scene on demand (cached), for hybrid confirm. Falls
     back to None if it can't (caller then keeps the fast timeline)."""
     if sid in cache:
         return cache[sid]
     row = conn.execute("SELECT path,duration FROM scenes WHERE scene_id=?", (sid,)).fetchone()
     try:
+        partner = getattr(estimate,"partner",None)
+        if partner==sid:
+            cache[sid]=estimate.future.result()
+            return cache[sid]
+        progress=_decode_progress(conn,sid,row["duration"]) if row else None
+        if progress and partner:
+            progress.parallel=True
         tl = _ffmpeg_timeline(row["path"], cfg["deep_interval_s"], ffmpeg,
                               _decode_timeout(cfg, row["duration"]),
-                              _decode_progress(conn,sid,row["duration"])) if row else []
+                              progress) if row else []
         segs = [(i, t, h) for i, (t, h) in enumerate(tl)]
     except Exception as e:
         _log(f"deep-confirm scene {sid} failed: {e}")
@@ -1223,11 +1386,11 @@ def _full_confirm(conn,cfg,ffmpeg,todo,results,dropped,cursor=0,cache=None,elaps
                 cursor = i+1
                 continue
             def deep(sid):
-                val = estimate.decode(sid, lambda: _deep_segments(conn,sid,cfg,ffmpeg,cache))
+                val = estimate.decode(sid, lambda: _estimated_segments(estimate,conn,sid,cfg,ffmpeg,cache))
                 if not val and sid not in failures:
                     failures[sid] = _failure_reason(conn,sid,val)
                 return val
-            x, y = deep(a), deep(b)
+            x, y = estimate.pair(conn,a,b,cfg,ffmpeg,deep)
             if not x or not y:
                 failed_pairs.append((a,b))
             res = None
@@ -1639,6 +1802,7 @@ def action_check(args):
 
 def _ui_settings(conn):
     cfg = _get_config(conn)
+    cfg["acceleration"] = _acceleration(conn)
     cfg["temporary_trash"] = (_meta_get(conn, "config", {}) or {}).get("temporary_trash", True) is not False
     return cfg
 
@@ -1666,9 +1830,11 @@ def action_set_config(args):
     updates = args.get("config") or {}
     if not isinstance(updates, dict):
         raise PdcError("config must be an object")
-    unknown = set(updates) - set(DEFAULT_CONFIG) - {"temporary_trash"}
+    unknown = set(updates) - set(DEFAULT_CONFIG) - {"temporary_trash","acceleration"}
     if unknown:
         raise PdcError(f"unknown config keys: {sorted(unknown)}")
+    if "acceleration" in updates and updates["acceleration"] not in ("auto","cpu","off"):
+        raise PdcError("Invalid acceleration mode")
     if "temporary_trash" in updates and type(updates["temporary_trash"]) is not bool:
         raise PdcError("Expected a boolean for temporary_trash")
     budget = updates.get("max_deep_seconds", 0)

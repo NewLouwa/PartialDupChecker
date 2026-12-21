@@ -124,13 +124,14 @@ def retry_pairs(db,sc,request):
     reasons=dict(report["reasons"])
     for n,(a,b) in enumerate(todo):
         p._set_status(db,confirmed=n,confirm_total=len(todo),**estimate.fields())
-        for i in (a,b):
+        def deep(i):
             if i not in cache:
-                data=estimate.decode(i,lambda:p._deep_segments(db,i,cfg,ffmpeg,cache))
+                data=estimate.decode(i,lambda:p._estimated_segments(estimate,db,i,cfg,ffmpeg,cache))
                 if not data:
                     reasons[str(i)]=p._failure_reason(db,i,data)
                 else:
                     reasons.pop(str(i),None)
+        estimate.pair(db,a,b,cfg,ffmpeg,deep)
         if cache[a] and cache[b]:
             results[a,b]=p._confirm_match(cache[a],cache[b],cfg)
     with db:
@@ -218,7 +219,7 @@ def reconfirm(db, active, checkpoint, owned=False):
                 if not data:
                     failures.setdefault(i,"empty" if data == [] else "unknown")
                 return data
-            data = estimate.decode(i,lambda: p._deep_segments(db, i, cfg, ffmpeg, {}))
+            data = estimate.decode(i,lambda: p._estimated_segments(estimate,db,i,cfg,ffmpeg,{}))
             if not data:
                 failures[i] = p._failure_reason(db,i,data)
             with cp:
@@ -267,7 +268,7 @@ def reconfirm(db, active, checkpoint, owned=False):
                 if row:
                     res = json.loads(row[0])
                 else:
-                    x, y = deep(a), deep(b)
+                    x, y = estimate.pair(db,a,b,cfg,ffmpeg,deep)
                     res = p._confirm_match(x, y, cfg) if x and y else "failed"
                     with cp:
                         cp.execute("INSERT INTO result VALUES(?,?,?)", (a, b, json.dumps(res)))

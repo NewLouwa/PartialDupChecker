@@ -5,6 +5,12 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.0]
+
+In **Settings → Video scan → Adaptive acceleration**, choose **Auto**, **Adaptive CPU only** or **Off**. Auto is the default. It attempts hardware decoding when a compatible device is visible and falls back to CPU if the driver rejects a file and time remains.
+
+On Linux the plugin checks load, free memory, resource pressure and Docker limits between decodes. It can process two uncached files from the same pair concurrently with at least six available CPUs, 3 GiB free and low load. Off keeps standard FFmpeg behavior. Speed shows seconds of video decoded per elapsed second and varies by file.
+
 ## [0.19.0]
 
 Confirmation estimates the remaining decode time. Expand unverified pairs to see which files failed and retry them individually.

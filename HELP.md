@@ -135,3 +135,11 @@ The job defers while a scan is running or parked. It skips unconfirmed records, 
 Clips shorter than the sampling interval contribute their first frame. One frame alone cannot confirm a match in deep confirmation. The default minimum timeout is 600 s. Longer videos get 30 s plus a quarter of their duration, capped at 7,200 s unless the configured minimum is higher.
 
 After three successful decodes, the estimate weights remaining files by duration and excludes cached scenes. It excludes final result publication. After confirmation finishes, open **Unverified pairs** and choose **Retry** or **Retry all failed files**. A retry may decode both files in the pair. Ignored, changed and already applied pairs are protected. Reasons inferred from older logs may be approximate.
+
+## Adaptive acceleration
+
+In **Settings → Video scan → Adaptive acceleration**, choose **Auto**, **Adaptive CPU only** or **Off**. Auto is the default. It attempts hardware decoding when a compatible device is visible and falls back to CPU if the driver rejects a file and time remains.
+
+On Linux the plugin checks load, free memory, resource pressure and Docker limits between decodes. It can process two uncached files from the same pair concurrently with at least six available CPUs, 3 GiB free and low load. Off keeps standard FFmpeg behavior. Speed shows seconds of video decoded per elapsed second and varies by file.
+
+GPU decoding requires FFmpeg with VAAPI or CUDA, a visible Linux render node or NVIDIA device, and working drivers inside Stash. The plugin never changes Docker settings or permissions. Formats incompatible with NV12 download use the CPU. Fingerprints and comparisons stay on the CPU. Performance settings do not change checkpoint signatures.

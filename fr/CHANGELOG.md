@@ -2,6 +2,12 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.20.0
+
+Dans **Réglages → Analyse vidéo → Accélération adaptative**, choisissez **Auto**, **CPU adaptatif uniquement** ou **Désactivée**. Le mode auto est activé par défaut. Il essaie le décodage matériel lorsqu’un périphérique compatible est visible et reprend sur CPU si le pilote refuse le fichier et que le délai le permet.
+
+Sous Linux, le plugin vérifie la charge, la mémoire disponible, la pression sur les ressources et les limites Docker entre deux décodages. Il peut traiter les deux fichiers non mis en cache d’une même paire en parallèle avec au moins six processeurs disponibles et 3 Gio libres si la charge est faible. Le mode désactivé conserve le comportement standard de FFmpeg. La vitesse affichée indique les secondes de vidéo décodées par seconde écoulée. Elle varie selon le fichier.
+
 ## 0.19.0
 
 La confirmation estime le temps de décodage restant. Dépliez les paires non vérifiées pour retrouver les fichiers en échec et les réessayer séparément.

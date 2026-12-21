@@ -410,6 +410,87 @@ class MatchScaleTests(unittest.TestCase):
                          (sid, idx, idx * 2.0, partialdup._u2s(h)))
         conn.commit()
 
+    def test_acceleration_modes_and_checkpoint(self):
+        before=partialdup.action_get_config({})
+        self.assertEqual(before["acceleration"],"auto")
+        with self.assertRaises(partialdup.PdcError):
+            partialdup.action_set_config({"config":{"acceleration":"force"}})
+        db=partialdup._connect()
+        self.addCleanup(db.close)
+        cfg=partialdup._get_config(db)
+        for mode in ("cpu","off","auto"):
+            self.assertEqual(partialdup.action_set_config({"config":{"acceleration":mode}})["acceleration"],mode)
+            self.assertEqual(partialdup._get_config(db),cfg)
+
+    def test_budget_guards(self):
+        g=1024**3
+        self.assertEqual(partialdup._budget((8,5*g,1,1,0,0)),(2,2))
+        for metrics in [None,(2,4*g,0,0,0,0),(8,g//2,0,0,0,0),(8,5*g,9,0,0,0),
+                        (8,5*g,0,30,0,0),(8,5*g,1,1,4,0),(8,5*g,1,1,0,15)]:
+            self.assertEqual(partialdup._budget(metrics)[1],1)
+
+    def test_gpu_and_cpu_dispatch(self):
+        import subprocess
+        def report(pos):
+            pass
+        cmd=["ffmpeg","-v","error","-i","test","-vf","scale=32:32,format=gray","-f","rawvideo","pipe:1"]
+        good=subprocess.CompletedProcess(cmd,0,b"x"*1024,b"")
+        with patch.object(partialdup,"_run_decoder",return_value=good) as run, patch.object(
+            partialdup,"_gpu",return_value=("cuda","0")) as probe:
+            report.acceleration="auto"
+            self.assertIs(partialdup._adaptive_run(cmd,60,report),good)
+            used=run.call_args.args[0]
+            self.assertEqual(used[used.index("-hwaccel")+1],"cuda")
+            self.assertIn("hwdownload",used[used.index("-vf")+1])
+            self.assertEqual(report.backend,"cuda")
+            probe.reset_mock()
+            report.acceleration="cpu"
+            partialdup._adaptive_run(cmd,60,report)
+            self.assertNotIn("-hwaccel",run.call_args.args[0])
+            report.acceleration="off"
+            partialdup._adaptive_run(cmd,60,report)
+            self.assertEqual(run.call_args.args[0],cmd)
+            probe.assert_not_called()
+
+    def test_real_decode_fallback_and_parallel(self):
+        import subprocess
+        ff=partialdup._ffmpeg_paths()[0]
+        if not ff:
+            self.skipTest("FFmpeg required")
+        db=partialdup._connect()
+        self.addCleanup(db.close)
+        cfg=partialdup._get_config(db)
+        with tempfile.TemporaryDirectory() as td:
+            paths=[]
+            for sid in (1,2):
+                path=os.path.join(td,str(sid)+".mp4")
+                subprocess.run([ff,"-v","error","-f","lavfi","-i","testsrc2=size=128x96:rate=15",
+                                "-t","8","-c:v","mpeg4",path],check=True)
+                paths.append(path)
+                self._insert(db,sid,self.vocab[:4])
+                db.execute("UPDATE scenes SET path=? WHERE scene_id=?",(path,sid))
+            db.commit()
+            partialdup.action_set_config({"config":{"acceleration":"off"}})
+            expected=partialdup._deep_segments(db,1,cfg,ff,{})
+            self.assertEqual(len(expected),4)
+            partialdup.action_set_config({"config":{"acceleration":"auto"}})
+            progress=partialdup._decode_progress(db,1,8)
+            with patch.object(partialdup,"_gpu",return_value=("vaapi","/missing-render-device")):
+                frames=partialdup._ffmpeg_timeline(paths[0],2,ff,report=progress)
+                self.assertEqual(progress.backend,"cpu-fallback")
+                self.assertEqual([(t,h) for _,t,h in expected],frames)
+            partialdup.action_set_config({"config":{"acceleration":"cpu"}})
+            cache={}
+            est=partialdup.DecodeEstimate(db,[(1,2)],{})
+            def deep(sid):
+                return est.decode(sid,lambda:partialdup._estimated_segments(est,db,sid,cfg,ff,cache))
+            with patch.object(partialdup,"_resources",return_value=(8,5*1024**3,1,1,0,0)):
+                self.assertEqual(est.pair(db,1,2,cfg,ff,deep),(expected,expected))
+                self.assertIsNone(est.future)
+                self.assertEqual(est.fields()["pending_files"],0)
+                with patch.object(partialdup,"_ffmpeg_timeline",side_effect=AssertionError):
+                    self.assertEqual(est.pair(db,1,2,cfg,ff,deep),(expected,expected))
+
     def test_short_clip_and_timeout(self):
         import subprocess
         ff=partialdup._ffmpeg_paths()[0]
