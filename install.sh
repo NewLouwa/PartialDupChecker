@@ -7,7 +7,7 @@ set -euo pipefail
 
 PLUGIN_ID="partial_dup_checker"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-FILES=(partial_dup_checker.yml manifest partialdup.py pdc_retention.py reconfirm.py partialdup.js partialdup.css)
+FILES=(partial_dup_checker.yml manifest partialdup.py pdc_remote.py pdc_retention.py reconfirm.py partialdup.js partialdup.css)
 DEFAULT_DIRS=("$HOME/.stash/plugins" "/root/.stash/plugins")
 
 echo "Running unit tests..."

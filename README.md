@@ -4,7 +4,7 @@
 
 Find clips inside longer videos, compare different edits side by side, and review similar images. DupChecker works alongside Stash’s built-in duplicate checker. It samples video frames along a timeline so you can jump to the passages two scenes share.
 
-**New in 0.20.0** · In **Settings → Video scan → Adaptive acceleration**, choose **Auto**, **Adaptive CPU only** or **Off**. Auto is the default. It attempts hardware decoding when a compatible device is visible and falls back to CPU if the driver rejects a file and time remains.
+**New in 0.21.0** · An optional [remote NVIDIA GPU](HELP.md#remote-nvidia-gpu-optional) worker decodes and fingerprints videos. Auto remains local.
 
 ![Three sample videos with filters expanded and thumbnails hidden](docs/images/review-en.png)
 

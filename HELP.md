@@ -143,3 +143,17 @@ In **Settings → Video scan → Adaptive acceleration**, choose **Auto**, **Ada
 On Linux the plugin checks load, free memory, resource pressure and Docker limits between decodes. It can process two uncached files from the same pair concurrently with at least six available CPUs, 3 GiB free and low load. Off keeps standard FFmpeg behavior. Speed shows seconds of video decoded per elapsed second and varies by file.
 
 GPU decoding requires FFmpeg with VAAPI or CUDA, a visible Linux render node or NVIDIA device, and working drivers inside Stash. The plugin never changes Docker settings or permissions. Formats incompatible with NV12 download use the CPU. Fingerprints and comparisons stay on the CPU. Performance settings do not change checkpoint signatures.
+
+### Remote NVIDIA GPU (optional)
+
+In **Settings → Video scan → Adaptive acceleration**, select **Remote NVIDIA GPU** only after connecting a worker. Auto is unchanged. The worker runs FFmpeg with CUDA hardware frames, samples on the GPU, then scales and hashes on its CPU. The plugin keeps the index, comparisons and trash on the Stash side. Do not mount the Stash database, plugin directory or API key on the worker.
+
+1. On a private NVIDIA Docker host with the NVIDIA Container Toolkit, use the source checkout. Set `PDC_BIND_IP` to the private interface, `PDC_MEDIA` to one shared media root and `PDC_SERVER_TLS` to a directory with `ca.crt`, `server.crt` and `server.key`. Use a dedicated CA, a server certificate valid for the worker DNS name and a dedicated client certificate. Keep the CA key offline. Grant read access to the container user (default UID/GID 65534, adjustable via `PDC_UID` and `PDC_GID`). Restrict TCP 9443 to the Stash host.
+2. Run `docker compose -f remote/compose.yaml up -d --build` from the repository root. The media and certificate mounts are read-only. Only one request runs at a time. The worker declines new jobs at 65% GPU load, 50% decoder load or below 1 GiB free GPU memory. These are admission checks, not reservations.
+3. In the Stash container set `PDC_REMOTE_URL=https://gpu.example.internal:9443`, `PDC_REMOTE_ROOT=/data` and `PDC_REMOTE_TLS=/run/pdc-client`. Mount a dedicated read-only client directory containing `ca.crt`, `client.crt` and `client.key`. The two media roots must expose identical relative paths. Apply container environment changes during a maintenance window.
+4. Save the remote mode in DupChecker. The client sends a relative name, size, sampled file digest, duration, interval and timeout over mutual TLS. It receives 64-bit hashes only. The sampled digest checks for mapping mistakes, not full file integrity. Unsupported formats, inaccessible paths, busy workers and connection failures use the local CPU within the remaining decode timeout. A failure suppresses remote attempts for 30 seconds in the same worker. Files outside the mapped root stay local.
+5. For rollback, select **Adaptive CPU only** or **Auto**. After any active request finishes, stop the optional worker with `docker compose -f remote/compose.yaml down`. No index conversion is needed.
+
+This version targets an NVIDIA GPU with NVDEC and NV12 output. Other pixel formats, especially 10-bit sources, can fall back to CPU. The benchmark uses synthetic 8-bit clips. Network storage throughput, contention and driver versions may change both timing and decoded pixels.
+
+**Remote GPU for HEVC only** checks the first video stream with FFprobe. Other codecs and unknown formats stay on the adaptive CPU path. The full remote option attempts all supported containers.

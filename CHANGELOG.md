@@ -5,6 +5,10 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.21.0
+
+**New in 0.21.0** · An optional [remote NVIDIA GPU](HELP.md#remote-nvidia-gpu-optional) worker decodes and fingerprints videos. Auto remains local.
+
 ## [0.20.0]
 
 In **Settings → Video scan → Adaptive acceleration**, choose **Auto**, **Adaptive CPU only** or **Off**. Auto is the default. It attempts hardware decoding when a compatible device is visible and falls back to CPU if the driver rejects a file and time remains.

@@ -1,0 +1,123 @@
+"""Private, read-only remote pHash protocol. No Stash credentials or media uploads."""
+import hashlib
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import ssl
+import time
+from urllib.parse import urlsplit
+
+PROTOCOL = "pdc-0.21-gray32-v1"
+MAX_FRAMES = 150000
+_backoff = 0
+
+
+def hevc(path, probe):
+    """Probe only the first video stream. Unknown codecs stay on the CPU."""
+    import subprocess
+    if not probe:
+        return False
+    try:
+        proc=subprocess.run([probe,"-v","error","-protocol_whitelist","file",
+            "-select_streams","v:0","-show_entries","stream=codec_name",
+            "-of","default=nw=1:nk=1",str(path)],capture_output=True,timeout=5,check=True)
+        return proc.stdout.strip()==b"hevc"
+    except (OSError,subprocess.SubprocessError):
+        return False
+
+
+def identity(path):
+    # Detect a mapping mistake or stale copy without streaming the entire film.
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        digest = hashlib.sha256()
+        for pos in (0, max(0, size//2-32768), max(0, size-65536)):
+            stream.seek(pos)
+            digest.update(stream.read(65536))
+    return [size, digest.hexdigest()]
+
+
+def relative(path, root):
+    root = Path(root).resolve(strict=True)
+    file = Path(path).resolve(strict=True)
+    name = file.relative_to(root).as_posix()
+    if not file.is_file() or "\\" in name:
+        raise ValueError("Invalid media")
+    return file, name
+
+
+def mapped(root, name):
+    if not isinstance(name,str) or not name or "\\" in name or any(
+            x in ("", ".", "..") for x in name.split("/")):
+        raise ValueError("Invalid relative path")
+    path, canonical = relative(Path(root)/name, root)
+    if canonical != name:
+        raise ValueError("Aliases not allowed")
+    return path
+
+
+def settings():
+    endpoint = urlsplit(os.environ["PDC_REMOTE_URL"])
+    if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username is not None
+            or endpoint.path not in ("","/") or endpoint.query or endpoint.fragment):
+        raise ValueError("Expected HTTPS origin")
+    tls = Path(os.environ["PDC_REMOTE_TLS"])
+    ctx = ssl.create_default_context(cafile=str(tls/"ca.crt"))
+    ctx.load_cert_chain(str(tls/"client.crt"), str(tls/"client.key"))
+    return endpoint, ctx
+
+
+def validate(reply, payload):
+    if not isinstance(reply,dict) or reply.get("protocol") != PROTOCOL or reply.get("backend")!="cuda":
+        raise ValueError("Incompatible decoder")
+    if reply.get("identity") != payload["identity"]:
+        raise ValueError("Media changed")
+    hashes = reply.get("hashes")
+    if not isinstance(hashes,list) or not 0 < len(hashes) <= MAX_FRAMES:
+        raise ValueError("Invalid sample count")
+    if any(type(n) is not int or not 0 <= n < 2**64 for n in hashes):
+        raise ValueError("Invalid fingerprint")
+    return [(i*payload["interval"], h) for i,h in enumerate(hashes)]
+
+
+def fetch(path, interval, duration, timeout):
+    endpoint,ctx = settings()
+    file,name = relative(path, os.environ["PDC_REMOTE_ROOT"])
+    payload = dict(protocol=PROTOCOL, name=name, identity=identity(file),
+                   interval=interval, duration=duration, timeout=timeout)
+    session = http.client.HTTPSConnection(endpoint.hostname, endpoint.port or 9443,
+                                          timeout=min(4,timeout), context=ctx)
+    try:
+        session.connect()
+        session.sock.settimeout(timeout)
+        session.request("POST","/v1/timeline",json.dumps(payload,allow_nan=False),
+                        {"Content-Type":"application/json"})
+        response = session.getresponse()
+        if response.status != 200:
+            raise OSError("Decoder unavailable")
+        result = validate(json.loads(response.read(4_000_001)),payload)
+        if identity(file)!=payload["identity"]:
+            raise ValueError("Local copy changed")
+        return result
+    finally:
+        session.close()
+
+
+def attempt(path, interval, duration, timeout, report):
+    global _backoff
+    if time.monotonic() < _backoff:
+        return None
+    if not duration or not math.isfinite(duration) or duration/interval>MAX_FRAMES:
+        return None
+    try:
+        report.backend="remote"
+        report.threads=0
+        report(0)
+        return fetch(path,interval,duration,min(timeout*0.75,900))
+    except (OSError,ValueError,KeyError,TypeError,http.client.HTTPException,OverflowError):
+        _backoff=time.monotonic()+30
+        return None
+    finally:
+        report(None)

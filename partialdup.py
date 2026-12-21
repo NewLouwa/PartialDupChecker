@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -604,7 +604,7 @@ def _sprite_timeline(scene, server_connection):
 
 def _acceleration(conn):
     value = (_meta_get(conn, "config", {}) or {}).get("acceleration", "auto")
-    return value if value in ("auto", "cpu", "off") else "cpu"
+    return value if value in ("auto", "cpu", "off", "remote", "remote-hevc") else "cpu"
 
 
 def _resources():
@@ -685,11 +685,22 @@ def _adaptive_run(cmd, timeout, report):
     mode=getattr(report,"acceleration","off")
     if mode=="off":
         return _run_decoder(cmd,timeout,report)
+    if mode=="remote-service":
+        # Explicit CUDA frames: no hidden software fallback. Restrict demuxing to local media.
+        hw=[cmd[0],"-nostdin","-protocol_whitelist","file","-format_whitelist",
+            "mov,matroska,webm,avi,mpegts,mpeg,asf,flv","-hwaccel","cuda",
+            "-hwaccel_output_format","cuda","-threads","1","-filter_threads","1",*cmd[1:-1],
+            "-threads","1",cmd[-1]]
+        i=hw.index("-vf")+1
+        # Drop unsampled frames on device, before transfer. Use the same software scale and DCT.
+        hw[i]=hw[i].replace("scale=32:32","hwdownload,format=nv12,format=yuv420p,scale=32:32")
+        report.backend="cuda"
+        return _run_decoder(hw,timeout,report)
     threads,_=_budget(_resources())
     if getattr(report,"parallel",False):
         threads=min(threads,2)
     report.threads=threads
-    report.backend="cpu"
+    report.backend="cpu-fallback" if mode=="remote" else "cpu"
     cmd=[cmd[0],"-threads",str(threads),"-filter_threads","1",*cmd[1:-1],
          "-threads","1",cmd[-1]]
     device=_gpu(cmd[0]) if mode=="auto" and not getattr(report,"parallel",False) else None
@@ -727,6 +738,8 @@ def _decode_progress(conn, sid, duration):
             "parallel":getattr(report,"parallel",False),
             "pid": os.getpid(), "updated_at": time.time()})
     report.acceleration = _acceleration(conn)
+    if report.acceleration=="remote-hevc":
+        report.probe=_ffmpeg_paths(_meta_get(conn,"config",{}) or {})[1]
     report.duration = duration
     return report
 
@@ -793,6 +806,19 @@ def _ffmpeg_timeline(path, interval_s, ffmpeg, timeout=600, report=None):
     if not path or not os.path.exists(path):
         raise PdcError(f"file not found: {path}")
     interval_s = max(0.2, float(interval_s))
+    if getattr(report,"acceleration",None) in ("remote","remote-hevc"):
+        import pdc_remote
+        if report.acceleration=="remote-hevc":
+            probe=getattr(report,"probe",None) or os.environ.get("PDC_FFPROBE") or shutil.which("ffprobe")
+            report.acceleration="remote" if pdc_remote.hevc(path,probe) else "cpu"
+    if getattr(report,"acceleration",None)=="remote":
+        started=time.perf_counter()
+        frames=pdc_remote.attempt(path,interval_s,report.duration,timeout,report)
+        if frames is not None:
+            return frames
+        timeout-=time.perf_counter()-started
+        if timeout<=0:
+            raise PdcError("Remote decode timed out")
     cmd = [
         ffmpeg, "-v", "error", "-i", path,
         "-vf", f"fps=1/{interval_s},scale=32:32,format=gray",
@@ -1138,7 +1164,7 @@ class DecodeEstimate:
     def pair(self,conn,a,b,cfg,ffmpeg,deep):
         """Only parallelize two new inputs of this exact pair, never queue ahead."""
         if (a==b or a not in self.pending or b not in self.pending or
-                _acceleration(conn)=="off" or _budget(_resources())[1]<2 or
+                _acceleration(conn) in ("off","remote","remote-hevc") or _budget(_resources())[1]<2 or
                 _meta_get(conn,"pause_for") or (_acceleration(conn)=="auto" and _gpu(ffmpeg))):
             return deep(a),deep(b)
         row=conn.execute("SELECT path,duration FROM scenes WHERE scene_id=?",(b,)).fetchone()
@@ -1833,7 +1859,7 @@ def action_set_config(args):
     unknown = set(updates) - set(DEFAULT_CONFIG) - {"temporary_trash","acceleration"}
     if unknown:
         raise PdcError(f"unknown config keys: {sorted(unknown)}")
-    if "acceleration" in updates and updates["acceleration"] not in ("auto","cpu","off"):
+    if "acceleration" in updates and updates["acceleration"] not in ("auto","cpu","off","remote","remote-hevc"):
         raise PdcError("Invalid acceleration mode")
     if "temporary_trash" in updates and type(updates["temporary_trash"]) is not bool:
         raise PdcError("Expected a boolean for temporary_trash")

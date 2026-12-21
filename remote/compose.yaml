@@ -1,0 +1,27 @@
+services:
+  pdc-worker:
+    build:
+      context: ..
+      dockerfile: remote/Dockerfile
+    restart: unless-stopped
+    user: "${PDC_UID:-65534}:${PDC_GID:-65534}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 192
+    cpus: 2
+    mem_limit: 1800m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=160m
+    ports:
+      - "${PDC_BIND_IP:?private IP required}:9443:9443"
+    volumes:
+      - "${PDC_MEDIA:?read-only media root required}:/media:ro"
+      - "${PDC_SERVER_TLS:?server certificate directory required}:/tls:ro"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]

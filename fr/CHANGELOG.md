@@ -2,6 +2,10 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.21.0
+
+**Nouveau en 0.21.0** · [GPU NVIDIA distant](HELP.md#gpu-nvidia-distant-facultatif) facultatif pour déporter le décodage et le calcul des empreintes. Le mode Auto reste local.
+
 ## 0.20.0
 
 Dans **Réglages → Analyse vidéo → Accélération adaptative**, choisissez **Auto**, **CPU adaptatif uniquement** ou **Désactivée**. Le mode auto est activé par défaut. Il essaie le décodage matériel lorsqu’un périphérique compatible est visible et reprend sur CPU si le pilote refuse le fichier et que le délai le permet.

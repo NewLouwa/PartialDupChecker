@@ -293,9 +293,11 @@
         ["deep", tr("Deep - ffmpeg-decode every scene (slow, most accurate)", "Approfondi — décodage de chaque scène par FFmpeg (lent, plus précis)")]] },
     { g: tr("Video scan", "Analyse vidéo"), k: "acceleration", label: tr("Adaptive acceleration", "Accélération adaptative"), type:"select", opts:[
         ["auto",tr("Auto · GPU if available","Auto · GPU si disponible")],
+        ["remote-hevc",tr("Remote GPU for HEVC only","GPU distant pour HEVC uniquement")],
+        ["remote",tr("Remote NVIDIA GPU · optional worker","GPU NVIDIA distant · service optionnel")],
         ["cpu",tr("Adaptive CPU only","CPU adaptatif uniquement")],
         ["off",tr("Off · FFmpeg defaults","Désactivée · réglages FFmpeg")]],
-      help:tr("Adjust CPU parallelism between files. Auto tries VAAPI or CUDA with CPU fallback.","Adapte le parallélisme entre les fichiers. Le mode auto essaie VAAPI ou CUDA puis utilise le CPU en cas d’échec.") },
+      help:tr("Remote mode needs a trusted worker, TLS and a shared read-only library. Falls back to CPU.","Le GPU distant requiert le service, TLS et une bibliothèque partagée en lecture seule. Repli sur CPU.") },
     { g: tr("Video scan", "Analyse vidéo"), k: "deep_interval_s", label: tr("Deep sampling interval (s)", "Intervalle d’échantillonnage (s)"), type: "number", min: 0.5, max: 30, step: 0.5,
       help: tr("ffmpeg sampling cadence; lower = finer matches, slower scan", "Réduire l’intervalle améliore la précision et ralentit l’analyse.") },
     { g: tr("Video scan", "Analyse vidéo"), k: "min_match_seconds", label: tr("Min match length (s)", "Durée minimale commune (s)"), type: "number", min: 0, max: 300, step: 1,
@@ -1406,7 +1408,7 @@
         trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
     return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.20.0" : "DupChecker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.0" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
           e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
         e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
@@ -1438,8 +1440,8 @@
           ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, tr("Reset stuck scan", "Réinitialiser l’analyse bloquée")) : null,
         parked && e("small",null,selected.size?tr("Clear or review your selection to resume.", "Videz ou vérifiez la sélection pour reprendre."):scan.error?tr("Saved · ", "Enregistré · ")+scan.error:scan.full_scan?tr("Checkpoint saved · Stash queue released", "Progression enregistrée · File Stash libérée"):tr("Checkpoint saved", "Progression enregistrée"))),
       running && scan.decode && e(DecodeProgress,{data:scan.decode}),
-      running && scan.decode?.threads>0 && e("small",{className:"pdc-status"},
-        ({vaapi:"GPU · VAAPI",cuda:"GPU · CUDA","cpu-fallback":tr("CPU fallback","Retour au CPU")})[scan.decode.backend] ||
+      running && (scan.decode?.threads>0 || scan.decode?.backend==="remote") && e("small",{className:"pdc-status"},
+        ({remote:tr("Remote GPU · NVDEC","GPU distant · NVDEC"),vaapi:"GPU · VAAPI",cuda:"GPU · CUDA","cpu-fallback":tr("CPU fallback","Retour au CPU")})[scan.decode.backend] ||
           ("CPU · "+scan.decode.threads+tr(" decoder thread(s)"," fil(s) de décodage")),
         scan.decode.parallel ? tr(" · parallel pair"," · paire en parallèle") : "",
         scan.decode.speed ? " · "+scan.decode.speed+"×" : ""),
@@ -1697,5 +1699,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.20.0)`);
+  console.log(`${LOG} plugin loaded (v0.21.0)`);
 })();
