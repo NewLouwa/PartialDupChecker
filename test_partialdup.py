@@ -1121,6 +1121,46 @@ class ImageScanTests(unittest.TestCase):
         self.assertEqual(comps[0], {0, 1, 2, 3})
         self.assertNotIn(4, comps[0])
 
+    def test_image_scan_beside_a_paused_video_scan(self):
+        conn = partialdup._connect()
+        for k in ("scan_status", "image_status", "image_summary"):
+            conn.execute("DELETE FROM meta WHERE k=?", (k,))
+        conn.execute("DELETE FROM image_groups")
+        video = dict(scope="video", running=True, paused=True, phase="shortlisting",
+                     worker_pid=os.getpid(), started_at=1)
+        partialdup._meta_set(conn, "scan_status", video)
+        images = [dict(id=i, title="", w=1, h=1, size=1, phash=p, gallery_ids=[])
+                  for i, p in ((1, 0), (2, 1), (3, 2**64 - 1), (4, 2**64 - 1))]
+        with patch.object(partialdup, "_enumerate_images", return_value=images), \
+             patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 1}):
+            out = partialdup.action_task_scan_images({})
+        self.assertTrue(out["done"])
+        self.assertEqual(out["summary"]["dup_pairs"], 2)
+        self.assertEqual(partialdup._meta_get(conn, "scan_status"), video)
+        st = partialdup.action_scan_status({})
+        self.assertEqual((st["phase"], st["running"]), ("shortlisting", True))
+        self.assertEqual((st["image"]["phase"], st["image"]["running"]), ("done", False))
+
+        def gql(sc, query, variables=None):
+            if "count" in query:
+                return {"findImages": {"count": 9}}
+            return {"findImages": {"images": [{"id": str(i)} for i in (1, 2, 3)]}}
+        with patch.object(partialdup, "_gql_data", side_effect=gql), \
+             patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 1}):
+            r = partialdup.action_image_clusters({})
+        self.assertEqual(r["count"], 1)  # image 4 is gone from Stash
+        self.assertEqual((r["summary"]["pairs_left"], r["summary"]["library"]), (2, 9))
+        partialdup._set_image_status(conn, phase="img-matching", running=True, worker_pid=os.getpid())
+        with patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 1}):
+            self.assertTrue(partialdup.action_task_scan_images({})["skipped"])
+        partialdup.action_reset({"kind": "images"})
+        self.assertFalse(partialdup._image_busy())
+        self.assertEqual(partialdup._meta_get(conn, "scan_status"), video)
+        for k in ("scan_status", "image_status", "image_summary"):
+            conn.execute("DELETE FROM meta WHERE k=?", (k,))
+        conn.execute("DELETE FROM image_groups")
+        conn.commit(); conn.close()
+
     def test_scan_images_requires_server_connection(self):
         partialdup._SERVER_CONNECTION = None
         res = _run_main({"action": "scan_images"})

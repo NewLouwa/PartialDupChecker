@@ -837,6 +837,7 @@
     const [media, setMedia] = React.useState("video");   // 'video' | 'image'
     const [vClusters, setVClusters] = React.useState([]);
     const [iClusters, setIClusters] = React.useState([]);
+    const [iLoaded, setILoaded] = React.useState(false);
     const [iSummary, setISummary] = React.useState(null);
     const [dryRun, setDryRun] = React.useState(true);
     const [skipGal, setSkipGal] = React.useState(true);
@@ -948,6 +949,7 @@
         if (!aliveRef.current) return;
         setIClusters((r && r.clusters) || []);
         setISummary((r && r.summary) || null);
+        setILoaded(true);
         if (r && r.summary && typeof r.summary.dry_run === "boolean") setDryRun(r.summary.dry_run);
       } catch (ex) { if (aliveRef.current) setErr(ex.message || String(ex)); }
     }, [run]);
@@ -969,7 +971,7 @@
 
     React.useEffect(() => {
       aliveRef.current = true;
-      let prev = false, revision = null;
+      let prev = false, prevImage = false, revision = null;
       const poll = async () => {
         if (!aliveRef.current) return;
         try {
@@ -988,9 +990,15 @@
               reviewRanks.current = null;
               if (mediaRef.current === "video") setSelected(new Set());
               await loadVideo();
-            } else if (mediaRef.current === "image") await loadImage();
-            if (aliveRef.current) setJobId(null);  // job finished/stopped - stop tracking it
+            }
+            if (aliveRef.current && mediaRef.current === "video") setJobId(null);  // job finished/stopped - stop tracking it
           }
+          const imageRunning = !!(s && s.image && s.image.running);
+          if (prevImage && !imageRunning) {
+            await loadImage();
+            if (aliveRef.current && mediaRef.current === "image") setJobId(null);
+          }
+          prevImage = imageRunning;
           prev = !!(s && s.running);
         } catch (ex) { /* transient */ }
         if (aliveRef.current) setTimeout(poll, 3000);
@@ -1014,6 +1022,13 @@
     const startScan = async () => {
       setErr(null);
       try {
+        // Behind a video scan the task would wait in Stash's queue: start the
+        // image scan on its own instead.
+        if (media === "image" && status && status.running) {
+          await run("scan_images");
+          setStatus(await run("scan_status"));
+          return;
+        }
         const name = TASK_NAME[media === "image" ? "image" : "video"];
         const resp = await client.mutate({ mutation: RUN_TASK, variables: { id: PLUGIN_ID, name } });
         const jid = resp && resp.data && resp.data.runPluginTask;
@@ -1043,7 +1058,7 @@
     const resetScan = async () => {
       setErr(null);
       setJobId(null);
-      try { await run("reset"); setStatus(await run("scan_status")); } catch (ex) { setErr(ex.message || String(ex)); }
+      try { await run("reset", media === "image" ? { kind: "images" } : {}); setStatus(await run("scan_status")); } catch (ex) { setErr(ex.message || String(ex)); }
     };
     const toggleDryRun = async () => {
       const nv = !dryRun;
@@ -1347,9 +1362,10 @@
       finally{setBusy(false);}
     };
 
-    const running = status && status.running;
-    const parked = !!status?.parked;
-    const videoLocked = !!running && !parked;
+    const scan = (media === "image" ? status && status.image : status) || {};
+    const running = !!scan.running;
+    const parked = !!scan.parked;
+    const videoLocked = !!status?.running && !status.parked;
     const showPreview = live && !parked && running && media === "video";
     const source = showPreview ? preview : !sampleMode||!hidden.size ? vClusters : vClusters.flatMap(c=>{
       const edges=c.edges.filter(x=>!hidden.has(x.a)&&!hidden.has(x.b));
@@ -1380,7 +1396,6 @@
     const mediaBtn = (k, l) => e(Button, { key: k, size: "sm",
       variant: media === k ? "primary" : "outline-light", onClick: () => switchMedia(k) }, l);
 
-    const scan = status || {};
     const counts = (done, total) => (done || 0) + "/" + (total || 0);
     const step = scan.pause_pending && !scan.paused ? tr("Pausing after current operation","Pause après l’opération en cours") : {
       enumerating: tr("Reading scene list", "Lecture de la liste des scènes"),
@@ -1389,6 +1404,9 @@
       shortlisting: tr("Building candidates ", "Présélection ") + counts(scan.shortlist_done, scan.shortlist_total),
       matching: tr("Comparing pairs ", "Comparaison des paires ") + counts(scan.pairs_done, scan.pairs_total),
       confirming: tr("Deep confirmation ", "Confirmation vidéo ") + counts(scan.confirmed, scan.confirm_total),
+      "img-starting": tr("Starting", "Démarrage"),
+      "img-enumerate": tr("Reading image list", "Lecture de la liste des images"),
+      "img-galleries": tr("Creating galleries", "Création des galeries"),
       "img-matching": tr("Comparing ", "Comparaison de ") + scan.images_total + " images",
     }[scan.phase] || scan.phase;
     const paused = running && scan.paused;
@@ -1412,7 +1430,7 @@
         trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
     return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.0" : "DupChecker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.1" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
           e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
         e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
@@ -1440,7 +1458,7 @@
         running && jobId && !paused && !scan.reconfirm ? e(Button, { size: "sm", variant: "outline-danger", onClick: cancelScan,
           title: tr("Stops the job in Stash's own Job Queue (same as cancelling it from there)", "Arrête la tâche dans la file de Stash") },
           tr("Cancel scan", "Annuler l’analyse")) : null,
-        (status && !parked && status.running && status.worker_alive === false)
+        (!parked && running && scan.worker_alive === false)
           ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, tr("Reset stuck scan", "Réinitialiser l’analyse bloquée")) : null,
         parked && e("small",null,selected.size?tr("Clear or review your selection to resume.", "Videz ou vérifiez la sélection pour reprendre."):scan.error?tr("Saved · ", "Enregistré · ")+scan.error:scan.full_scan?tr("Checkpoint saved · Stash queue released", "Progression enregistrée · File Stash libérée"):tr("Checkpoint saved", "Progression enregistrée"))),
       running && scan.decode && e(DecodeProgress,{data:scan.decode}),
@@ -1465,7 +1483,7 @@
             e("input",{className:"form-control form-control-sm",type:"number",min:0,max:3650,step:1,value:daysInput,disabled:busy,onChange:ev=>setDaysInput(ev.target.value)})),
           e(Button,{size:"sm",disabled:busy||newDays<0||newDays>3650||newDays===bin.retention_days,onClick:()=>trashAction("retention")},tr("Save","Enregistrer"))),
         e("p",null,tr("0 disables automatic purge. Expiry starts when a file enters trash and applies to existing files. Schedule pdc_retention.py on the server to purge expired files.","0 désactive la purge automatique. Le délai court depuis la mise en corbeille et concerne aussi les fichiers existants. Planifiez pdc_retention.py sur le serveur pour lancer la purge.")),
-        running && !parked && e("p",null,tr("Restore and empty are available when the scan finishes or saves a checkpoint.", "Vous pourrez restaurer ou vider la corbeille à la fin de l’analyse ou après enregistrement de la pause.")),
+        videoLocked && e("p",null,tr("Restore and empty are available when the scan finishes or saves a checkpoint.", "Vous pourrez restaurer ou vider la corbeille à la fin de l’analyse ou après enregistrement de la pause.")),
         e("p",null,bin.items.length?tr("Restore puts the file back at its original path. Rescan in Stash to import it again. Original metadata is not restored.", "La restauration remet le fichier à son emplacement initial. Relancez une analyse dans Stash pour le réimporter. Les métadonnées d’origine ne sont pas restaurées."):tr("Trash is empty.", "La corbeille est vide.")),
         bin.items.map(x=>e("div",{className:"pdc-event",key:x.key},
           e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,x.kind+" #"+x.id+" · "+bytes(x.size)+" · "+new Date(x.at*1000).toLocaleString(locale())),
@@ -1618,7 +1636,11 @@
               })() : null),
             e("div", { className: "pdc-imgbar" },
               iSummary ? e("span", { className: "pdc-status" },
-                tr(`${iSummary.dup_pairs || 0} dup pairs - ${iSummary.similar_clusters || 0} similar clusters - `, `${iSummary.dup_pairs||0} paires de doublons · ${iSummary.similar_clusters||0} groupes similaires · `)
+                tr(`${iSummary.pairs_left ?? 0} pairs left to review - `, `${iSummary.pairs_left ?? 0} paires restant à revoir · `)
+                + tr(`last scan: ${iSummary.images || 0} images`, `dernière analyse : ${iSummary.images || 0} images`)
+                + (iSummary.library ? tr(` of the ${iSummary.library} in Stash`, ` sur les ${iSummary.library} de Stash`) : "")
+                + (iSummary.finished_at ? tr(", ", ", le ") + new Date(iSummary.finished_at * 1000).toLocaleString(lang) : "")
+                + tr(` - ${iSummary.similar_clusters || 0} similar clusters - `, ` · ${iSummary.similar_clusters||0} groupes similaires · `)
                 + tr(`${iSummary.galleries_created || 0} galleries${(iSummary.planned_galleries || 0) ? ` (${iSummary.planned_galleries} planned)` : ""}`, `${iSummary.galleries_created||0} galeries (${iSummary.planned_galleries||0} prévues)`)) : null,
               e(Form.Check, { type: "switch", id: "pdc-dry", className: "pdc-dry",
                 checked: !dryRun, onChange: toggleDryRun,
@@ -1653,6 +1675,8 @@
         : null,
       clusters.length === 0
         ? e("div", { className: "pdc-empty" }, media==="video" && source.length ? tr("No groups match these filters.", "Aucun groupe ne correspond aux filtres.") : running ? tr("Scanning...", "Analyse en cours…")
+            : media === "image" && !iLoaded ? (err ? null : tr("Loading...", "Chargement…"))
+            : media === "image" && iSummary?.images ? tr("No image duplicates left at this match level. Run a scan to compare the images added since.", "Aucun doublon d’image restant à ce niveau de correspondance. Lancez une analyse pour comparer les images ajoutées depuis.")
             : tr(`No ${media} duplicates yet. Run a scan.`, `Aucun doublon ${media==="image"?"d’image":"vidéo"}. Lancez une analyse.`))
         : e(React.Fragment, null,
             e("div", { className: "pdc-clusters pdc-layout-"+layout },
@@ -1703,5 +1727,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.21.0)`);
+  console.log(`${LOG} plugin loaded (v0.21.1)`);
 })();

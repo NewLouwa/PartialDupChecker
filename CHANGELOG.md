@@ -5,6 +5,12 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.21.1
+
+- The image scan has its own status. A video scan that runs or stays paused no longer hides the image duplicates or holds back a new image scan.
+- The Images tab counts the pairs left to review, and shows how many images the last scan compared next to how many Stash holds.
+- Images removed from Stash since the scan no longer appear in the groups.
+
 ## 0.21.0
 
 **New in 0.21.0** · An optional [remote NVIDIA GPU](HELP.md#remote-nvidia-gpu-optional) worker decodes and fingerprints videos. Auto remains local.

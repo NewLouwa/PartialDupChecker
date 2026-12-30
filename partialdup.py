@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.21.0"
+VERSION = "0.21.1"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -445,6 +445,34 @@ def _set_status(conn, **fields):
     _meta_set(conn, "scan_status", st)
     _pause_point(conn, st)
     return st
+
+
+def _set_image_status(conn, **fields):
+    """The image scan keeps its own status: a video scan can run or stay paused
+    for days, and must neither hide the image results nor hold back a new scan."""
+    st = {} if fields.get("phase") == "img-starting" else _meta_get(conn, "image_status", {}) or {}
+    st.setdefault("started_at", time.time())
+    st.update(fields, scope="images", updated_at=time.time())
+    _meta_set(conn, "image_status", st)
+    return st
+
+
+def _image_status(conn):
+    st = _meta_get(conn, "image_status", {}) or {}
+    pid = st.get("worker_pid")
+    st["worker_alive"] = _pid_alive(pid)
+    if st.get("running") and not st["worker_alive"] and (
+            pid or time.time() - st.get("started_at", 0) > 30):
+        st.update(running=False, phase="interrupted")
+    return st
+
+
+def _image_busy():
+    conn = _connect()
+    try:
+        return bool(_occupied(_image_status(conn)))
+    finally:
+        conn.close()
 
 
 def _ffmpeg_paths(cfg=None):
@@ -1669,7 +1697,7 @@ def _scan_images(conn, server_connection, cfg):
     Gallery creation is gated by gallery_dry_run (default ON) so a first run only
     reports what it WOULD create. skip_in_gallery + dry-run make it idempotent.
     """
-    _set_status(conn, running=True, phase="img-enumerate", worker_pid=os.getpid())
+    _set_image_status(conn, running=True, phase="img-enumerate", worker_pid=os.getpid())
     images = _enumerate_images(server_connection)
     # "Skip this gallery": drop images in excluded galleries from the whole scan.
     exclude = set(cfg.get("gallery_exclude_ids") or [])
@@ -1677,14 +1705,15 @@ def _scan_images(conn, server_connection, cfg):
         before = len(images)
         images = [im for im in images if not (set(im["gallery_ids"]) & exclude)]
         _log(f"images: excluded {before - len(images)} in galleries {sorted(exclude)}")
-    _set_status(conn, images_total=len(images), phase="img-matching")
+    _set_image_status(conn, images_total=len(images), phase="img-matching")
     _progress(0.35)
     _log(f"images: {len(images)} with phash")
     if len(images) < 2:
         with conn:
             conn.execute("DELETE FROM image_groups")
-        _meta_set(conn, "image_summary", {"images": len(images), "dup_pairs": 0, "similar_clusters": 0})
-        _set_status(conn, running=False, phase="done", finished_at=time.time(),
+        _meta_set(conn, "image_summary", {"images": len(images), "dup_pairs": 0, "similar_clusters": 0,
+                                         "finished_at": time.time()})
+        _set_image_status(conn, running=False, phase="done", finished_at=time.time(),
                     image_dups=0, similar_clusters=0, galleries_created=0)
         return
 
@@ -1699,7 +1728,7 @@ def _scan_images(conn, server_connection, cfg):
 
     created, galleries = 0, []
     if not cfg["gallery_dry_run"]:
-        _set_status(conn, phase="img-galleries")
+        _set_image_status(conn, phase="img-galleries")
         for ids in planned[: cfg["gallery_max_create"]]:
             try:
                 gid = _create_gallery(server_connection, cfg, ids)
@@ -1709,7 +1738,7 @@ def _scan_images(conn, server_connection, cfg):
             except Exception as ex:
                 _log(f"gallery create failed: {ex}")
             if created % 10 == 0:
-                _set_status(conn, galleries_created=created)
+                _set_image_status(conn, galleries_created=created)
 
     # 1) near-duplicate pairs -> keep-one-flag-rest (stored for the UI)
     with conn:
@@ -1724,10 +1753,11 @@ def _scan_images(conn, server_connection, cfg):
         "images": len(images), "dup_pairs": len(dup_edges),
         "similar_clusters": len(clusters), "planned_galleries": len(planned),
         "galleries_created": created, "dry_run": cfg["gallery_dry_run"],
+        "finished_at": time.time(),
         "cluster_sizes": sorted((len(p) for p in planned), reverse=True)[:20],
     })
     _progress(1.0)
-    _set_status(conn, running=False, phase="done", finished_at=time.time(),
+    _set_image_status(conn, running=False, phase="done", finished_at=time.time(),
                 image_dups=len(dup_edges), similar_clusters=len(clusters),
                 galleries_created=created)
     _log(f"images: {len(dup_edges)} dup-pairs, {len(clusters)} similar clusters, "
@@ -1745,7 +1775,7 @@ def _worker_loop_images(server_connection):
     except Exception as ex:
         _log(f"image worker error: {type(ex).__name__}: {ex}")
         try:
-            _set_status(conn, running=False, phase="error", error=str(ex))
+            _set_image_status(conn, running=False, phase="error", error=str(ex))
         except Exception:
             pass
     finally:
@@ -1768,17 +1798,9 @@ def _image_clusters(conn, server_connection, max_distance=None):
         rows = [r for r in rows if r["distance"] <= max_distance]
     if not rows:
         return []
-    comps = _components([(r["image_a"], r["image_b"], r["distance"]) for r in rows])
-    # Tightest edge per image - lets the UI show which matches are exact (0).
-    mind = {}
-    for r in rows:
-        for k in ("image_a", "image_b"):
-            i = r[k]
-            if i not in mind or r["distance"] < mind[i]:
-                mind[i] = r["distance"]
-    ids = sorted({i for c in comps for i in c})
+    ids = sorted({r[k] for r in rows for k in ("image_a", "image_b")})
     meta = {}
-    if ids and server_connection:
+    if server_connection:
         data = _gql_data(
             server_connection,
             "query($ids:[Int!]){findImages(image_ids:$ids, filter:{per_page:-1}){images{"
@@ -1792,6 +1814,16 @@ def _image_clusters(conn, server_connection, max_distance=None):
                 "h": vf.get("height") or 0, "size": vf.get("size") or 0,
                 "date": im.get("created_at") or "",
             }
+        # An image removed from Stash since the scan is not a duplicate any more.
+        rows = [r for r in rows if r["image_a"] in meta and r["image_b"] in meta]
+    comps = _components([(r["image_a"], r["image_b"], r["distance"]) for r in rows])
+    # Tightest edge per image - lets the UI show which matches are exact (0).
+    mind = {}
+    for r in rows:
+        for k in ("image_a", "image_b"):
+            i = r[k]
+            if i not in mind or r["distance"] < mind[i]:
+                mind[i] = r["distance"]
     clusters = []
     for c in comps:
         parent = max(c, key=lambda i: (meta.get(i, {}).get("w", 0) * meta.get(i, {}).get("h", 0),
@@ -2081,6 +2113,7 @@ def action_scan_status(args):
         st = _meta_get(conn, "scan_status", {}) or {}
         st["pause_pending"] = bool(st.get("started_at") and _meta_get(conn, "pause_for") == st["started_at"])
         st["worker_alive"] = _pid_alive(st.get("worker_pid"))
+        st["image"] = _image_status(conn)
         if st.get("confirm_failed") and st.get("phase") == "done":
             import reconfirm
             st["failed_files"] = reconfirm.rows(conn, st)
@@ -2148,6 +2181,9 @@ def action_reset(args):
     check wrongly reports it alive and blocks new scans)."""
     conn = _connect()
     try:
+        if args.get("kind") == "images":
+            _set_image_status(conn, running=False, phase="reset", worker_pid=None, error=None)
+            return {"reset": True}
         if _meta_get(conn, "scan_status", {}).get("parked"):
             raise PdcError("Resume the saved confirmation instead of resetting it.")
         _set_status(conn, running=False, phase="reset", worker_pid=None, error=None)
@@ -2644,13 +2680,13 @@ def action_scan_images(args):
     """Start a (detached) image scan: native-phash near-dups + similar galleries."""
     conn = _connect()
     try:
-        st = _meta_get(conn, "scan_status", {}) or {}
+        st = _image_status(conn)
         if _occupied(st):
             return {"started": False, "reason": "already running", "status": st}
         if not _SERVER_CONNECTION:
             raise PdcError("no server_connection (run inside Stash)")
-        _set_status(conn, running=True, phase="img-starting", scope="images",
-                    error=None, started_at=time.time(), worker_pid=None)
+        _set_image_status(conn, running=True, phase="img-starting",
+                          error=None, started_at=time.time(), worker_pid=None)
     finally:
         conn.close()
     try:
@@ -2658,13 +2694,13 @@ def action_scan_images(args):
     except Exception as ex:
         conn = _connect()
         try:
-            _set_status(conn, running=False, phase="error", error=f"spawn failed: {ex}")
+            _set_image_status(conn, running=False, phase="error", error=f"spawn failed: {ex}")
         finally:
             conn.close()
         raise PdcError(f"failed to start image worker: {ex}")
     conn = _connect()
     try:
-        _set_status(conn, worker_pid=pid)
+        _set_image_status(conn, worker_pid=pid)
         summary = _meta_get(conn, "image_summary", {})
     finally:
         conn.close()
@@ -2688,7 +2724,14 @@ def action_image_clusters(args):
         if md is None:
             md = _get_config(conn).get("image_dup_hamming")
         clusters = _image_clusters(conn, _SERVER_CONNECTION, md)
-        summary = _meta_get(conn, "image_summary", {})
+        summary = _meta_get(conn, "image_summary", {}) or {}
+        # The scan's own count goes stale as pairs are dealt with: say what is left,
+        # and how many images Stash holds now next to how many were compared.
+        summary["pairs_left"] = conn.execute("SELECT COUNT(*) FROM image_groups").fetchone()[0]
+        if _SERVER_CONNECTION:
+            summary["library"] = (_gql_data(
+                _SERVER_CONNECTION, "{findImages(filter:{per_page:0}){count}}"
+            ).get("findImages") or {}).get("count")
         return {"count": len(clusters), "clusters": clusters, "summary": summary,
                 "max_distance": md}
     finally:
@@ -3079,7 +3122,7 @@ def action_task_scan_images(args):
     """Run the IMAGE scan IN-PROCESS as a Stash Task (progress + notification)."""
     if not _SERVER_CONNECTION:
         raise PdcError("no server_connection (run inside Stash)")
-    if _guard_running():
+    if _image_busy():
         _plog("w", "a scan is already running; skipping")
         return {"skipped": True, "reason": "already running"}
     _plog("i", "Scanning images for duplicates and similar clusters...")

@@ -2,6 +2,12 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.21.1
+
+- L’analyse des images a son propre état. Une analyse de vidéos en cours ou en pause ne masque plus les doublons d’images et n’empêche plus d’en lancer une.
+- L’onglet Images compte les paires restant à revoir et indique combien d’images la dernière analyse a comparées, à côté du nombre d’images dans Stash.
+- Les images retirées de Stash depuis l’analyse n’apparaissent plus dans les groupes.
+
 ## 0.21.0
 
 **Nouveau en 0.21.0** · [GPU NVIDIA distant](HELP.md#gpu-nvidia-distant-facultatif) facultatif pour déporter le décodage et le calcul des empreintes. Le mode Auto reste local.
