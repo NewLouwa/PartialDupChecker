@@ -134,6 +134,40 @@ def _gql_data(server_connection, query, variables=None):
     return resp.get("data") or {}
 
 
+def _still_there(sc, kind, ids, fields="id"):
+    """{id: item} for the scenes or images Stash still holds.
+
+    Stash refuses a whole list when one of its IDs was deleted, so then each ID is asked by itself.
+    """
+    ids = sorted({int(i) for i in ids})
+    if not ids:
+        return {}
+    many = "findScenes(scene_ids" if kind == "scene" else "findImages(image_ids"
+    try:
+        data = _gql_data(sc, "query($ids:[Int!]){found:%s:$ids, filter:{per_page:-1}){items:%ss{%s}}}"
+                         % (many, kind, fields), {"ids": ids})
+        return {int(x["id"]): x for x in data["found"]["items"]}
+    except PdcError as ex:
+        if "not found" not in str(ex):
+            raise
+    out = {}
+    for n in range(0, len(ids), 100):
+        data = _gql_data(sc, "{%s}" % " ".join(
+            "i%d:%s(id:%d){%s}" % (i, "findScene" if kind == "scene" else "findImage", i, fields)
+            for i in ids[n:n + 100]))
+        out.update({int(x["id"]): x for x in data.values() if x})
+    return out
+
+
+def _forget_images(conn, ids):
+    ids = list(ids)
+    with conn:
+        for n in range(0, len(ids), 400):
+            part = ids[n:n + 400]
+            q = ",".join("?" * len(part))
+            conn.execute(f"DELETE FROM image_groups WHERE image_a IN ({q}) OR image_b IN ({q})", part + part)
+
+
 def _stash_base_url(server_connection):
     """Base http(s)://localhost:port for fetching generated assets (sprites/vtt)."""
     sc = server_connection or {}
@@ -1486,14 +1520,14 @@ def _publish_full(conn,results):
     return len(results)
 
 
-def _clusters(conn, rows=None):
+def _clusters(conn, rows=None, gone=()):
     """Group the pairwise matches into clusters keyed by the LARGEST video.
 
     Pairwise groups form a graph (longer↔shorter). We take connected components;
     in each, the parent = the longest scene (by duration), and every other scene
     is a 'member' clip shown under it with its relationship level — so one box
     shows a long video and all the cuts/parts/dups of it. Returns clusters sorted
-    by member count.
+    by member count. gone: scenes deleted from Stash since the scan, left out.
     """
     from collections import defaultdict
 
@@ -1501,7 +1535,7 @@ def _clusters(conn, rows=None):
         rows = [dict(r) for r in conn.execute(
             "SELECT level, scene_a, scene_b, confidence, coverage_b, runs_json FROM groups")]
     ignored = set(map(tuple, conn.execute("SELECT lo,hi FROM ignored_pairs")))
-    blocked = {r[0] for r in conn.execute("SELECT scene_id FROM ignored_media")}
+    blocked = {r[0] for r in conn.execute("SELECT scene_id FROM ignored_media")} | set(gone)
     rows = [r for r in rows if r["scene_a"] not in blocked and r["scene_b"] not in blocked
             and tuple(sorted((r["scene_a"],r["scene_b"]))) not in ignored]
     if not rows:
@@ -1801,13 +1835,9 @@ def _image_clusters(conn, server_connection, max_distance=None):
     ids = sorted({r[k] for r in rows for k in ("image_a", "image_b")})
     meta = {}
     if server_connection:
-        data = _gql_data(
-            server_connection,
-            "query($ids:[Int!]){findImages(image_ids:$ids, filter:{per_page:-1}){images{"
-            "id title created_at visual_files{ ... on ImageFile { width height size }}}}}",
-            {"ids": ids},
-        )
-        for im in ((data.get("findImages") or {}).get("images") or []):
+        found = _still_there(server_connection, "image", ids,
+                             "id title created_at visual_files{ ... on ImageFile { width height size }}")
+        for im in found.values():
             vf = (im.get("visual_files") or [{}])[0]
             meta[int(im["id"])] = {
                 "title": im.get("title") or "", "w": vf.get("width") or 0,
@@ -1815,7 +1845,10 @@ def _image_clusters(conn, server_connection, max_distance=None):
                 "date": im.get("created_at") or "",
             }
         # An image removed from Stash since the scan is not a duplicate any more.
-        rows = [r for r in rows if r["image_a"] in meta and r["image_b"] in meta]
+        gone = [i for i in ids if i not in meta]
+        if gone:
+            rows = [r for r in rows if r["image_a"] in meta and r["image_b"] in meta]
+            _forget_images(conn, gone)
     comps = _components([(r["image_a"], r["image_b"], r["distance"]) for r in rows])
     # Tightest edge per image - lets the UI show which matches are exact (0).
     mind = {}
@@ -2344,12 +2377,8 @@ def _merge_plan(args):
         raise PdcError("Invalid source or destination")
     if not _SERVER_CONNECTION:
         raise PdcError("Stash connection required")
-    data = _gql_data(_SERVER_CONNECTION, """
-        query($ids:[Int!]){findScenes(scene_ids:$ids){scenes{
-          id title date details rating100 urls studio{id name} performers{id name} tags{id name}
-        }}}
-    """, {"ids":[a,b]})
-    scenes = {int(s["id"]):s for s in data["findScenes"]["scenes"]}
+    scenes = _still_there(_SERVER_CONNECTION, "scene", [a,b],
+        "id title date details rating100 urls studio{id name} performers{id name} tags{id name}")
     if a not in scenes or b not in scenes:
         raise PdcError("Scene no longer available")
     src, dst = scenes[a], scenes[b]
@@ -2413,12 +2442,15 @@ def action_clusters(args):
     """Return matches clustered under the largest video (parent) of each group."""
     conn = _connect()
     try:
-        rows = None
+        rows, gone = None, ()
         if args.get("preview"):
             data = _meta_get(conn, "preview", {})
             start = _meta_get(conn, "scan_status", {}).get("started_at")
             rows = data.get("rows", []) if data.get("start") == start else []
-        clusters = _clusters(conn, rows)
+        elif _SERVER_CONNECTION and PLUGIN_ID != "pdc_preview_016":
+            ids = {i for r in conn.execute("SELECT scene_a, scene_b FROM groups") for i in r}
+            gone = ids - set(_still_there(_SERVER_CONNECTION, "scene", ids))
+        clusters = _clusters(conn, rows, gone)
         return {"count": len(clusters), "clusters": clusters}
     finally:
         conn.close()
@@ -2614,7 +2646,7 @@ def action_delete_scenes(args):
     if not _SERVER_CONNECTION or PLUGIN_ID == "pdc_preview_016":
         raise PdcError("Video deletion unavailable")
     delete_file = args.get("delete_file", True) is True
-    deleted, failed = [], []
+    deleted, failed, gone = [], [], []
     conn = _connect()
     try:
         for sid in dict.fromkeys(ids):
@@ -2626,6 +2658,9 @@ def action_delete_scenes(args):
                         raise PdcError("Wait for the confirmation to save its pause before deleting.")
                     if conn.execute("SELECT 1 FROM ignored_media WHERE scene_id=?", (sid,)).fetchone():
                         raise PdcError("Ignored media cannot be deleted")
+                    if not _still_there(_SERVER_CONNECTION, "scene", [sid]):
+                        gone.append(sid)        # deleted from Stash since the scan: nothing left to do
+                        continue
                     if st.get("parked"):
                         if st.get("full_scan") and not conn.execute("SELECT 1 FROM meta WHERE k='full_checkpoint'").fetchone():
                             raise PdcError("Missing full scan checkpoint")
@@ -2673,7 +2708,7 @@ def action_delete_scenes(args):
                 failed.append({"scene_id":sid,"error":str(exc)})
     finally:
         conn.close()
-    return {"deleted":deleted,"failed":failed}
+    return {"deleted":deleted,"failed":failed,"gone":gone}
 
 
 def action_scan_images(args):
@@ -2762,6 +2797,10 @@ def action_delete_images(args):
             raise PdcError("Stash did not confirm deletion")
 
     deleted, failed = [], []
+    # Deleted from Stash since the scan: nothing left to do for these.
+    there = _still_there(sc, "image", ids)
+    gone = [x for x in dict.fromkeys(ids) if x not in there]
+    ids = [x for x in ids if x in there]
     if delete_file:
         conn = _connect()
         try:
@@ -2791,18 +2830,14 @@ def action_delete_images(args):
                     deleted.append(int(x))
                 except Exception as ex:
                     failed.append({"image_id": x, "error": str(ex)})
-    if deleted:
+    if deleted or gone:
         conn = _connect()
         try:
-            q = ",".join("?" * len(deleted))
-            with conn:
-                conn.execute(
-                    f"DELETE FROM image_groups WHERE image_a IN ({q}) OR image_b IN ({q})",
-                    deleted + deleted)
+            _forget_images(conn, deleted + gone)
         finally:
             conn.close()
     _log(f"delete_images: deleted {len(deleted)}, failed {len(failed)}, files={delete_file}")
-    return {"deleted": deleted, "failed": failed, "delete_file": delete_file}
+    return {"deleted": deleted, "failed": failed, "gone": gone, "delete_file": delete_file}
 
 
 # --- opt-in write-back (never automatic; only on explicit user action) ------ #
@@ -3154,15 +3189,9 @@ def action_transfer_metadata(args):
     rename = bool(args.get("rename", True))
     sc = _SERVER_CONNECTION
 
-    data = _gql_data(
-        sc,
-        "query($ids:[Int!]){findScenes(scene_ids:$ids){scenes{"
-        "id title details date rating100 urls "
-        "studio{id} performers{id} tags{id} "
-        "files{id path basename parent_folder{id}}}}}",
-        {"ids": [src_id, dst_id]},
-    )
-    scenes = {int(s["id"]): s for s in (data.get("findScenes") or {}).get("scenes", [])}
+    scenes = _still_there(sc, "scene", [src_id, dst_id],
+        "id title details date rating100 urls studio{id} performers{id} tags{id} "
+        "files{id path basename parent_folder{id}}")
     src, dst = scenes.get(src_id), scenes.get(dst_id)
     if not src or not dst:
         raise PdcError("scene not found (source or destination)")
