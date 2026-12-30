@@ -785,6 +785,51 @@ class MatchScaleTests(unittest.TestCase):
         self.assertFalse(conn.execute("SELECT 1 FROM groups WHERE scene_a=4 OR scene_b=4").fetchone())
         self.assertEqual(partialdup.action_history({})["ignored"],[[2,3]])
 
+    def test_pause_before_the_first_checkpoint_unlocks_the_review(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        for i in (1, 2, 3, 4):
+            self._insert(conn, i, self.vocab[:20])
+        partialdup._match_and_classify(conn, partialdup.DEFAULT_CONFIG)
+        scenes = [dict(id=i, path=f"/x/{i}.mp4", oshash=f"h{i}") for i in (1, 2, 3, 4)]
+        def listed(*args):
+            partialdup._meta_set(conn, "pause_for", partialdup._meta_get(conn, "scan_status")["started_at"])
+            return scenes
+        with patch.object(partialdup, "_enumerate_scenes", side_effect=listed), \
+             patch.object(partialdup, "_ffmpeg_paths", return_value=("ff", None)), \
+             patch.object(partialdup.time, "sleep", side_effect=AssertionError("waits instead of parking")):
+            partialdup._recheck({}, False)
+        st = partialdup.action_scan_status({})
+        self.assertTrue(st["parked"] and st["paused"] and not st["worker_alive"], st)
+        self.assertEqual(st["phase"], "shortlisting")
+        partialdup.action_media_list(dict(kind="block", scene_ids=[3]))
+        partialdup.action_media_list(dict(kind="restore", scene_ids=[3]))
+        partialdup.action_review(dict(kind="ignore", a=2, b=3))
+        def fake(sc, q, v):
+            if "mutation" in q:
+                return {"sceneDestroy": True}
+            return {"findScene": {"files": [dict(path="/x/4.mp4", fingerprints=[dict(type="oshash", value="h4")])]}}
+        with patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 9999}), patch.object(partialdup, "_gql_data", fake):
+            partialdup._meta_set(conn, "config", {"temporary_trash": False})
+            self.assertEqual(partialdup.action_delete_scenes(dict(scene_ids=[4], trash=False))["deleted"], [4])
+        with patch.object(partialdup, "_enumerate_scenes", return_value=scenes[:3]), \
+             patch.object(partialdup, "_ffmpeg_paths", return_value=("ff", None)), \
+             patch.object(partialdup, "_deep_segments", return_value=_segs(self.vocab[:20])):
+            partialdup._recheck({}, True)
+        st = partialdup.action_scan_status({})
+        self.assertEqual((st["phase"], st["running"]), ("done", False), st)
+        self.assertEqual(partialdup.action_results({})["total"], 2)
+
+    def test_a_replaced_worker_leaves_the_new_status_alone(self):
+        conn = partialdup._connect()
+        self.addCleanup(conn.close)
+        def replaced(*args):
+            partialdup._meta_set(conn, "scan_status", dict(running=True, phase="starting", started_at=9, worker_pid=None))
+            raise partialdup.PdcError("Worker no longer owns this scan")
+        with patch.object(partialdup, "_enumerate_scenes", side_effect=replaced):
+            partialdup._recheck({}, True)
+        self.assertEqual(partialdup._meta_get(conn, "scan_status")["phase"], "starting")
+
     def test_stash_false_is_not_deletion(self):
         db=partialdup._connect()
         self.addCleanup(db.close)

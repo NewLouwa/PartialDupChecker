@@ -55,7 +55,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  if(args.action==="preview_merge")return {data:{runPluginOperation:{a:2,b:1,token:"test",changes:[{field:"title",before:"Long",after:"Short"}]}}};
  if(args.action==="merge")window.applied=args.fields;
  if(args.action==="reconfirm")status={scope:"video",running:true,worker_alive:true,reconfirm:true,phase:"confirming",errors:8,confirm_failed:5,confirmed:20,confirm_total:40,preview_revision:20};
- if(args.action==="pause_video")status={...status,paused:args.paused,pause_pending:args.paused};
+ if(args.action==="pause_video")status={...status,paused:args.paused,pause_pending:args.paused,...(window.parks?{parked:true,worker_alive:false}:{})};
  return {data:{runPluginOperation:args.action==="scan_status"?status:args.action==="clusters"?{clusters:ignored?[]:[group]}:{}}};
  }};
  window.PluginApi={React,libraries:{Bootstrap:{Button:"button",Badge:"span",Spinner:"span",Form:{Check:({label,...props})=>e("label",null,e("input",props),label),Control:({as="input",children,...props})=>e(as,props,children)}},Apollo:{gql:x=>x[0],useApolloClient:()=>client},FontAwesomeSolid:{}},components:{Icon:()=>null},patch:{before:()=>{}},register:{route:(_,component)=>ReactDOM.createRoot(document.querySelector("main")).render(e(component))}};
@@ -252,6 +252,21 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
    await button.waitFor();
    assert.equal(await page.locator(".pdc-vhead").getByText(want).count(),0);       // never beside Merge
  }
+ // While a scan runs the review is locked, and says why. A pause frees every action.
+ await page.goto("http://mock.test/");
+ for(const name of ["react","react-dom"])await page.addScriptTag({path:require("node:path").join(require("node:path").dirname(require.resolve(name)),"umd",name+".production.min.js")});
+ await page.evaluate(installMock);
+ await page.evaluate(()=>{window.parks=true;localStorage.setItem("partial_dup_checker.language","en")});
+ await page.addScriptTag({path:"partialdup.js"});
+ const actions=["Keep","Merge","Ignore in this group","Delete file"], tile=page.locator(".pdc-tile:not(.is-keep)").first();
+ await tile.waitFor(); await click("Confirm only");
+ await page.getByText("Pause the scan to delete, merge or ignore videos.").waitFor();
+ assert(await tile.getByRole("button",{name:"Delete file"}).isDisabled());
+ await click("Pause"); await page.getByText("Checkpoint saved").waitFor();
+ assert.equal(await page.locator(".pdc-locked").count(),0);
+ for(const name of actions)assert(await tile.getByRole("button",{name,exact:true}).isEnabled(),name);
+ await tile.locator("input[type=checkbox]").check();
+ for(const name of [/^Delete selected/,/^Ignore selected/])assert(await page.getByRole("button",{name}).first().isEnabled(),String(name));
  assert.deepEqual(errors,[]);
  console.log("UI OK");
  }finally{await browser.close()}

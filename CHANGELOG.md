@@ -5,6 +5,11 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.21.3
+
+- A pause asked while **Confirm only** was still choosing its pairs kept every action on the videos locked. It now frees them at once, and **Resume** chooses the pairs again.
+- While a scan runs, the page says that a pause is needed to delete, merge or ignore videos.
+
 ## 0.21.2
 
 - Images and videos deleted from Stash since the scan are skipped. One missing item no longer stops the page ("image with id ... not found") or a deletion.

@@ -1437,7 +1437,7 @@
         trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
     return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.2" : "DupChecker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.3" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
           e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
         e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
@@ -1467,6 +1467,7 @@
           tr("Cancel scan", "Annuler l’analyse")) : null,
         (!parked && running && scan.worker_alive === false)
           ? e(Button, { size: "sm", variant: "warning", onClick: resetScan }, tr("Reset stuck scan", "Réinitialiser l’analyse bloquée")) : null,
+        videoLocked && media==="video" && !showPreview && e("small",{className:"pdc-locked"},scan.pause_pending?tr("Pausing. Actions on the files come back in a moment.", "Mise en pause. Les actions sur les fichiers reviennent dans un instant."):tr("Pause the scan to delete, merge or ignore videos.", "Mettez l’analyse en pause pour supprimer, fusionner ou ignorer des vidéos.")),
         parked && e("small",null,selected.size?tr("Clear or review your selection to resume.", "Videz ou vérifiez la sélection pour reprendre."):scan.error?tr("Saved · ", "Enregistré · ")+scan.error:scan.full_scan?tr("Checkpoint saved · Stash queue released", "Progression enregistrée · File Stash libérée"):tr("Checkpoint saved", "Progression enregistrée"))),
       running && scan.decode && e(DecodeProgress,{data:scan.decode}),
       running && (scan.decode?.threads>0 || scan.decode?.backend==="remote") && e("small",{className:"pdc-status"},
@@ -1734,5 +1735,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.21.2)`);
+  console.log(`${LOG} plugin loaded (v0.21.3)`);
 })();

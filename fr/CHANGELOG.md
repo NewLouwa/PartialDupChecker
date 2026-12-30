@@ -2,6 +2,11 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.21.3
+
+- Une pause demandée pendant que **Confirmer uniquement** choisissait encore ses paires laissait toutes les actions sur les vidéos bloquées. Elle les libère maintenant tout de suite, et **Reprendre** choisit de nouveau les paires.
+- Pendant une analyse, la page indique qu’il faut la mettre en pause pour supprimer, fusionner ou ignorer des vidéos.
+
 ## 0.21.2
 
 - Les images et les vidéos supprimées de Stash depuis l’analyse sont ignorées. Un seul élément absent ne bloque plus la page (« image with id ... not found ») ni une suppression.

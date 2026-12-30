@@ -226,12 +226,12 @@ def reconfirm(db, active, checkpoint, owned=False):
                 cp.execute("INSERT INTO cache VALUES(?,?)", (i, json.dumps(data)))
             return data
 
-        status(phase="shortlisting", running=True, worker_pid=pid, scope="video",
-               started_at=p._meta_get(db, 'scan_status')['started_at'] if owned else time.time(),
-               reconfirm=owned, preview_revision=0, finished_at=None, confirmation_stop=None,
-               confirmed=0, confirm_total=0, deep_scenes=0, confirm_failed=0,
-               shortlist_done=0, groups=len(groups))
         try:
+            status(phase="shortlisting", running=True, worker_pid=pid, scope="video",
+                   started_at=p._meta_get(db, 'scan_status')['started_at'] if owned else time.time(),
+                   reconfirm=owned, preview_revision=0, finished_at=None, confirmation_stop=None,
+                   confirmed=0, confirm_total=0, deep_scenes=0, confirm_failed=0,
+                   shortlist_done=0, groups=len(groups))
             if job:
                 pairs = json.loads(job[1])
             else:

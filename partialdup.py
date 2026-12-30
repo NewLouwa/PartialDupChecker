@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.21.2"
+VERSION = "0.21.3"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -1968,10 +1968,15 @@ class ConfirmationParked(Exception):
 def _pause_point(conn, st):
     if not st.get("running") or st.get("worker_pid") != os.getpid() or st.get("scope") != "video":
         return
+    if st.get("reconfirm") and st.get("phase") in ("starting", "enumerating"):
+        return      # a few seconds, then the shortlist stops by itself
     while _meta_get(conn, "pause_for") == st.get("started_at") and st.get("started_at"):
         if st.get("full_scan"):
             raise FullPause()
-        if st.get("reconfirm") and st.get("checkpoint_ready") and st.get("phase") == "confirming":
+        # A shortlist has nothing to save: it starts again on Resume. Waiting inside it
+        # would keep every action on the videos locked for as long as the pause.
+        if st.get("reconfirm") and (st.get("phase") == "shortlisting" or
+                st.get("checkpoint_ready") and st.get("phase") == "confirming"):
             st.update(parked=True, paused=True, worker_pid=None)
             _meta_set(conn,"scan_status",st)
             raise ConfirmationParked()
@@ -2123,7 +2128,9 @@ def _recheck(sc, resume):
             cache.close()
         reconfirm.reconfirm(conn, active, cp, owned=True)
     except Exception as exc:
-        _set_status(conn, running=False, phase="error", error=str(exc))
+        # Another job may have taken over since: its status is not ours to change.
+        if _meta_get(conn, "scan_status", {}).get("worker_pid") == os.getpid():
+            _set_status(conn, running=False, phase="error", error=str(exc))
     finally:
         conn.close()
 
