@@ -26,7 +26,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  group.edges.push({a:3,b:1,level:"PART",confidence:.91,runs:[{a_start:1,b_start:3,a_end:4,b_end:6}]});
  window.actions=[];
  let status=location.pathname==="/sample"?{scope:"video",running:true,worker_alive:false,reconfirm:true,phase:"confirming",parked:true,paused:true,confirmed:20,confirm_total:40}:{},ignored=false;
- const client={query:async()=>({data:{findScenes:{scenes:[1,2,3].map(id=>({id,files:[{id,width:id===1?1920:1280,height:id===1?1080:720,size:1073741824}]}))}}}),
+ const client={query:async()=>({data:{findScenes:{scenes:[1,2,3].map(id=>({id,files:Array(window.many===id?2:1).fill({id,width:id===1?1920:1280,height:id===1?1080:720,size:1073741824})}))}}}),
  mutate:async({variables:{args}})=>{
  window.actions.push(args.action);
  if(location.pathname==="/position"){
@@ -256,7 +256,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await page.goto("http://mock.test/");
  for(const name of ["react","react-dom"])await page.addScriptTag({path:require("node:path").join(require("node:path").dirname(require.resolve(name)),"umd",name+".production.min.js")});
  await page.evaluate(installMock);
- await page.evaluate(()=>{window.parks=true;localStorage.setItem("partial_dup_checker.language","en")});
+ await page.evaluate(()=>{window.parks=true;window.many=3;localStorage.setItem("partial_dup_checker.language","en")});
  await page.addScriptTag({path:"partialdup.js"});
  const actions=["Keep","Merge","Ignore in this group","Delete file"], tile=page.locator(".pdc-tile:not(.is-keep)").first();
  await tile.waitFor(); await click("Confirm only");
@@ -265,6 +265,8 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await click("Pause"); await page.getByText("Checkpoint saved").waitFor();
  assert.equal(await page.locator(".pdc-locked").count(),0);
  for(const name of actions)assert(await tile.getByRole("button",{name,exact:true}).isEnabled(),name);
+ // The trash takes a scene with one file only: the other gets a link to Stash.
+ assert.equal(await page.getByRole("link",{name:"Delete them in Stash"}).getAttribute("href"),"/scenes/3");
  await tile.locator("input[type=checkbox]").check();
  for(const name of [/^Delete selected/,/^Ignore selected/])assert(await page.getByRole("button",{name}).first().isEnabled(),String(name));
  assert.deepEqual(errors,[]);

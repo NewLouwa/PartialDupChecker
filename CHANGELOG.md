@@ -9,6 +9,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A pause asked while **Confirm only** was still choosing its pairs kept every action on the videos locked. It now frees them at once, and **Resume** chooses the pairs again.
 - While a scan runs, the page says that a pause is needed to delete, merge or ignore videos.
+- A scene that holds several files shows a link to Stash instead of a **Delete file** button that the trash would refuse.
 
 ## 0.21.2
 

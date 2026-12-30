@@ -745,7 +745,7 @@
     return groups.map(c=>({c,n:rank(c)})).sort((a,b)=>a.n-b.n).map(x=>x.c);
   }
 
-  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, onLocalIgnore, onBlock, onRemove, busy, manual, locked }) => {
+  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, onLocalIgnore, onBlock, onRemove, busy, manual, locked, single }) => {
     const [compare, setCompare] = React.useState(null);
     const parent = cluster.parent, items = [parent, ...cluster.members];
     const rows = items.filter(m=>m.scene_id!==keeperId);
@@ -759,7 +759,7 @@
           tr("Potential savings ", "Gain potentiel ") + estimate(rows.map(m=>m.scene_id),quality)),
         e(Button,{size:"sm",className:"pdc-open-compare",disabled:!edges.length,onClick:()=>setCompare(edges)},tr("Compare", "Comparer")),
         !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,onClick:()=>onBlock(items.map(x=>x.scene_id))},tr("Ignore group", "Ignorer le groupe")),
-        !sampleMode && !manual && e(Button,{size:"sm",variant:"outline-danger",disabled:locked,onClick:()=>onRemove(rows.map(x=>x.scene_id))},tr("Delete ", "Supprimer ")+rows.length+tr(" duplicate", " doublon")+(rows.length===1?"":"s")),
+        !sampleMode && !manual && e(Button,{size:"sm",variant:"outline-danger",disabled:locked||(single && rows.every(m=>(quality[m.scene_id]?.files||[]).length>1)),onClick:()=>onRemove(rows.map(x=>x.scene_id))},tr("Delete ", "Supprimer ")+rows.length+tr(" duplicate", " doublon")+(rows.length===1?"":"s")),
         e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:tr("Select all", "Tout sélectionner"),onChange:()=>onAll(cluster,!all,keeperId)})),
       tip && e("div",{className:"pdc-tip"},
         e("span",null,tr("Suggested #", "Suggestion #")+tip.id+" · "+tip.reason),
@@ -786,6 +786,9 @@
             !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,title:tr("Hide only current matches for this video. Restore pairs in History.", "Masquer uniquement les correspondances actuelles de cette vidéo. Rétablir les paires dans l’historique."),onClick:()=>onLocalIgnore(cluster,id)},tr("Ignore in this group", "Ignorer dans ce groupe")),
             e(Form.Check,{type:"checkbox",label:tr("Select", "Sélectionner"),disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})),
           !sampleMode && e("div",{className:"pdc-danger"},
+            single && !keep && (quality[id]?.files||[]).length>1 ? e("small",null,
+              tr("Several files in this scene. ","Plusieurs fichiers dans cette scène. "),
+              e("a",{href:"/scenes/"+id,target:"_blank",rel:"noreferrer"},tr("Delete them in Stash","Les supprimer dans Stash"))) :
             e(Button,{size:"sm",variant:"outline-danger",disabled:locked||keep,onClick:()=>onRemove([id])},tr("Delete file", "Supprimer le fichier"))));
       })));
   };
@@ -1695,7 +1698,7 @@
                     onSetKeeper: setKeeper, onDeleteCluster: deleteImgCluster, busy }))
                 : visibleClusters.map((c) => e(VideoCard, { key: c.parent.scene_id, cluster: c,
                     keeperId: keeperOf(c), keepLabel: keepLabelFor(c), dates, quality, selected,
-                    manual: keepMode === "MANUAL", busy, locked: videoLocked||busy||pending,
+                    manual: keepMode === "MANUAL", busy, locked: videoLocked||busy||pending, single: trash||parked,
                     onLocalIgnore:ignoreInGroup,onBlock:ids=>mediaList("block",ids),onRemove:ids=>setRemoval(reviewRows.filter(x=>ids.includes(x.id))),
                     onToggle: toggle, onAll: selAll, onSetKeeper: setVKeeper, onIgnore:(a,b)=>decide("ignore",a,b), onTransfer: transferMeta }))),
             clusters.length > visibleCount

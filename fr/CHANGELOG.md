@@ -6,6 +6,7 @@
 
 - Une pause demandée pendant que **Confirmer uniquement** choisissait encore ses paires laissait toutes les actions sur les vidéos bloquées. Elle les libère maintenant tout de suite, et **Reprendre** choisit de nouveau les paires.
 - Pendant une analyse, la page indique qu’il faut la mettre en pause pour supprimer, fusionner ou ignorer des vidéos.
+- Une scène qui contient plusieurs fichiers affiche un lien vers Stash, à la place d’un bouton **Supprimer le fichier** que la corbeille refuserait.
 
 ## 0.21.2
 
