@@ -284,6 +284,8 @@
 .pdc-vhead > :first-child { margin-right:auto; }
 .pdc-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); gap:.8rem; padding:.8rem; }
 .pdc-tile { display:flex; flex-direction:column; gap:.4rem; min-width:0; border:2px solid #495763; border-radius:.6rem; padding:.7rem; background:#19242e; color:#e1e9ee; font-size:.88rem; }
+/* Never beside "Merge": a wrong click would delete a file. */
+.pdc-danger { margin-top:auto; padding-top:.7rem; border-top:1px solid #495763; text-align:right; }
 .pdc-tile.is-keep { border-color:#53d398; }
 .pdc-tile.is-keep .pdc-tag { color:#74e9b3; }
 .pdc-tile.is-picked { border-color:#ff8989; }

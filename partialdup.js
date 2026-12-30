@@ -16,8 +16,10 @@
   const e = React.createElement;
   // Only translate UI literals. Never transform filenames, titles or API values.
   const LANG_KEY = "partial_dup_checker.language";
-  let language = "en";
-  try { if (window.localStorage.getItem(LANG_KEY)==="fr") language="fr"; } catch {}
+  // Until a language is chosen here, that of the Stash interface.
+  let language = "en", chosen = null, onLanguage = null;
+  try { chosen = window.localStorage.getItem(LANG_KEY); } catch {}
+  if (chosen==="fr") language="fr";
   const tr = (en,fr) => language==="fr" ? fr : en;
   const locale = () => tr("en-US","fr-FR");
   const { Button, Badge, Spinner, Form } = api.libraries.Bootstrap;
@@ -335,8 +337,10 @@
     window.fetch("/graphql", {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "{ configuration { plugins } }" }),
+      body: JSON.stringify({ query: "{ configuration { plugins interface { language } } }" }),
     }).then((r) => r.json()).then((j) => {
+      const stash = j && j.data && j.data.configuration && j.data.configuration.interface;
+      if (!chosen && stash && /^fr\b/i.test(stash.language || "")) { language = "fr"; if (onLanguage) onLanguage(language); }
       const p = j && j.data && j.data.configuration && j.data.configuration.plugins;
       const v = p && p[PLUGIN_ID] && p[PLUGIN_ID].nav_display;
       if (typeof v === "string" && isNavPref(v.trim().toLowerCase()))
@@ -780,8 +784,9 @@
             !manual && e(Button,{size:"sm",className:"pdc-pick",variant:keep?"success":"outline-success",disabled:locked||keep,onClick:()=>onSetKeeper(parent.scene_id,id)},keep?tr("Kept", "Conservée"):tr("Keep", "Conserver")),
             !manual && e(Button,{size:"sm",variant:"outline-info",title:tr("Preview selected fields without renaming", "Vérifier les champs sans renommer le fichier"),disabled:keep||busy,onClick:()=>onTransfer(id,keeperId)},tr("Merge", "Fusionner")),
             !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,title:tr("Hide only current matches for this video. Restore pairs in History.", "Masquer uniquement les correspondances actuelles de cette vidéo. Rétablir les paires dans l’historique."),onClick:()=>onLocalIgnore(cluster,id)},tr("Ignore in this group", "Ignorer dans ce groupe")),
-            !sampleMode && e(Button,{size:"sm",variant:"outline-danger",disabled:locked||keep,onClick:()=>onRemove([id])},tr("Delete file", "Supprimer le fichier")),
-            e(Form.Check,{type:"checkbox",label:tr("Select", "Sélectionner"),disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})));
+            e(Form.Check,{type:"checkbox",label:tr("Select", "Sélectionner"),disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})),
+          !sampleMode && e("div",{className:"pdc-danger"},
+            e(Button,{size:"sm",variant:"outline-danger",disabled:locked||keep,onClick:()=>onRemove([id])},tr("Delete file", "Supprimer le fichier"))));
       })));
   };
 
@@ -828,7 +833,9 @@
   // ---- main page --------------------------------------------------------- //
   const PartialDupPage = () => {
     const [lang,setLang] = React.useState(language);
+    React.useEffect(()=>{ onLanguage=setLang; setLang(language); return ()=>{onLanguage=null;}; },[]);
     const changeLanguage = ev => {
+      chosen = ev.target.value;
       language = ev.target.value==="fr" ? "fr" : "en";
       try { window.localStorage.setItem(LANG_KEY,language); } catch {}
       setLang(language);

@@ -238,6 +238,20 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
    assert.deepEqual(decision,{action:"review",kind:"ignore_in_group",a:3,peers:[1,2]});
    assert.deepEqual(await first.locator("small").allTextContents(),["#1","#2"]);
  }
+ // Without a choice made here, the language is that of the Stash interface. A choice stays.
+ for(const [saved,stash,want] of [[null,"fr-FR","Supprimer le fichier"],[null,"en-GB","Delete file"],["en","fr-FR","Delete file"]]){
+   await page.goto("http://mock.test/");
+   for(const name of ["react/umd/react.production.min.js","react-dom/umd/react-dom.production.min.js"])await page.addScriptTag({path:require("node:path").join(require("node:path").dirname(require.resolve(name.split("/")[0])),name.split("/").slice(1).join("/"))});
+   await page.evaluate(installMock);
+   await page.evaluate(([saved,stash])=>{
+     localStorage.clear(); if(saved)localStorage.setItem("partial_dup_checker.language",saved);
+     window.fetch=async()=>({json:async()=>({data:{configuration:{plugins:{},interface:{language:stash}}}})});
+   },[saved,stash]);
+   await page.addScriptTag({path:"partialdup.js"});
+   const button=page.locator(".pdc-tile").nth(1).locator(".pdc-danger").getByText(want);
+   await button.waitFor();
+   assert.equal(await page.locator(".pdc-vhead").getByText(want).count(),0);       // never beside Merge
+ }
  assert.deepEqual(errors,[]);
  console.log("UI OK");
  }finally{await browser.close()}
