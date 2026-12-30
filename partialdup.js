@@ -251,7 +251,7 @@
   const SCENE_DATES = gql`
     query PartialDup_SceneInfo($ids: [Int!]) {
       findScenes(scene_ids: $ids) {
-        scenes { id created_at files { id mod_time width height bit_rate size } }
+        scenes { id created_at files { id path mod_time width height bit_rate size } }
       }
     }
   `;
@@ -468,6 +468,32 @@
   }
   const fieldLabels = () => ({title:tr("Title", "Titre"),date:"Date",details:tr("Details", "Description"),rating100:tr("Rating / 100", "Note sur 100"),studio_id:"Studio",tag_ids:tr("Tags", "Étiquettes"),performer_ids:tr("Performers", "Artistes"),urls:tr("URLs", "URL")});
   const valueText=v=>Array.isArray(v)?v.join(", ")||"—":v??"—";
+  // One line for each reason, never one for each media.
+  function failureText(failed, media) {
+    const image=media==="image", groups=new Map();
+    for(const f of failed){
+      const key=f.code||f.error;
+      groups.set(key,[...(groups.get(key)||[]),f]);
+    }
+    const why={
+      archive:tr("inside an archive, which the plugin never changes. Remove the match in Stash if you want to.","dans une archive zip, que le plugin ne modifie jamais. Vous pouvez laisser ces doublons en place."),
+      different:tr("their files are not identical. Check them in Stash.","leurs fichiers ne sont pas identiques entre eux. Vérifiez dans Stash."),
+      shared:tr("a file also belongs to the kept copy.","un de leurs fichiers appartient aussi à la copie conservée."),
+      no_copy:tr("no kept copy was found on disk.","aucune copie conservée n’a été trouvée sur le disque."),
+      missing:tr("a file is missing from the disk. Clean the library in Stash.","un fichier manque sur le disque. Lancez un nettoyage dans Stash."),
+      changed:tr("a file changed since the scan. Scan again.","un fichier a changé depuis l’analyse. Relancez l’analyse."),
+      no_file:tr("no file found in Stash.","aucun fichier trouvé dans Stash."),
+    };
+    return [...groups].map(([key,list])=>{
+      const n=list.length, what=image?tr("image","image"):tr("video","vidéo");
+      const ids=n>5?"":" ("+list.map(f=>"#"+(f.scene_id||f.image_id)).join(", ")+")";
+      return n+" "+what+(n>1?"s":"")+ids+tr(" not deleted: ",n>1?" non supprimées : ":" non supprimée : ")+(why[key]||key);
+    }).join(" · ");
+  }
+  const fileList = paths => paths.length>1 && e("div",{className:"pdc-files"},
+    e("strong",null,paths.length+tr(" identical files, all removed:"," fichiers identiques, tous retirés :")),
+    ...paths.map(p=>e("div",{key:p},p)));
+
   function RemovalReview({trash,rows,quality,close,submit,locked,client}) {
     const [checked,setChecked]=React.useState(()=>new Set(rows.map(x=>x.id)));
     const [info,setInfo]=React.useState({});
@@ -502,7 +528,8 @@
           const n=new Set(checked); n.has(row.id)?n.delete(row.id):n.add(row.id);setChecked(n);
         }}),sThumb(row.id,row.meta),
         e("div",null,e("strong",null,"#"+row.id+" · "+estimate([row.id],quality)),
-          e("div",null,row.meta?.path||row.meta?.title||tr("Path unavailable", "Chemin indisponible")),
+          fileList((quality[row.id]?.files||[]).map(f=>f.path).filter(Boolean)) ||
+            e("div",null,row.meta?.path||row.meta?.title||tr("Path unavailable", "Chemin indisponible")),
           row.keep && e("div",{className:"text-success"},tr("Keep #", "Conserver #")+row.keep+" · "+row.keptName),
           e("div",{className:"text-warning"},warning(row))))),
       e("div",{className:"pdc-vhead pdc-confirm"},
@@ -745,7 +772,7 @@
     return groups.map(c=>({c,n:rank(c)})).sort((a,b)=>a.n-b.n).map(x=>x.c);
   }
 
-  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, onLocalIgnore, onBlock, onRemove, busy, manual, locked, single }) => {
+  const VideoCard = ({ cluster, keeperId, keepLabel, dates, quality, selected, onToggle, onAll, onSetKeeper, onTransfer, onIgnore, onLocalIgnore, onBlock, onRemove, busy, manual, locked }) => {
     const [compare, setCompare] = React.useState(null);
     const parent = cluster.parent, items = [parent, ...cluster.members];
     const rows = items.filter(m=>m.scene_id!==keeperId);
@@ -759,7 +786,7 @@
           tr("Potential savings ", "Gain potentiel ") + estimate(rows.map(m=>m.scene_id),quality)),
         e(Button,{size:"sm",className:"pdc-open-compare",disabled:!edges.length,onClick:()=>setCompare(edges)},tr("Compare", "Comparer")),
         !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,onClick:()=>onBlock(items.map(x=>x.scene_id))},tr("Ignore group", "Ignorer le groupe")),
-        !sampleMode && !manual && e(Button,{size:"sm",variant:"outline-danger",disabled:locked||(single && rows.every(m=>(quality[m.scene_id]?.files||[]).length>1)),onClick:()=>onRemove(rows.map(x=>x.scene_id))},tr("Delete ", "Supprimer ")+rows.length+tr(" duplicate", " doublon")+(rows.length===1?"":"s")),
+        !sampleMode && !manual && e(Button,{size:"sm",variant:"outline-danger",disabled:locked,onClick:()=>onRemove(rows.map(x=>x.scene_id))},tr("Delete ", "Supprimer ")+rows.length+tr(" duplicate", " doublon")+(rows.length===1?"":"s")),
         e(Form.Check,{type:"checkbox",disabled:locked,checked:all,label:tr("Select all", "Tout sélectionner"),onChange:()=>onAll(cluster,!all,keeperId)})),
       tip && e("div",{className:"pdc-tip"},
         e("span",null,tr("Suggested #", "Suggestion #")+tip.id+" · "+tip.reason),
@@ -786,9 +813,6 @@
             !sampleMode && e(Button,{size:"sm",variant:"outline-warning",disabled:locked,title:tr("Hide only current matches for this video. Restore pairs in History.", "Masquer uniquement les correspondances actuelles de cette vidéo. Rétablir les paires dans l’historique."),onClick:()=>onLocalIgnore(cluster,id)},tr("Ignore in this group", "Ignorer dans ce groupe")),
             e(Form.Check,{type:"checkbox",label:tr("Select", "Sélectionner"),disabled:locked||keep,checked:!keep&&selected.has(id),onChange:()=>onToggle(id)})),
           !sampleMode && e("div",{className:"pdc-danger"},
-            single && !keep && (quality[id]?.files||[]).length>1 ? e("small",null,
-              tr("Several files in this scene. ","Plusieurs fichiers dans cette scène. "),
-              e("a",{href:"/scenes/"+id,target:"_blank",rel:"noreferrer"},tr("Delete them in Stash","Les supprimer dans Stash"))) :
             e(Button,{size:"sm",variant:"outline-danger",disabled:locked||keep,onClick:()=>onRemove([id])},tr("Delete file", "Supprimer le fichier"))));
       })));
   };
@@ -1310,7 +1334,7 @@
         }).filter(Boolean));
         setSelected(new Set());
         if (media === "video") await loadVideo();
-        if (r && r.failed && r.failed.length) setErr(r.failed.map(f=>"#"+(f.scene_id||f.image_id)+" "+f.error).join(" · "));
+        if (r && r.failed && r.failed.length) setErr(failureText(r.failed,"video"));
       } catch (ex) { setErr(ex.message || String(ex)); }
       finally { setBusy(false); }
     };
@@ -1344,7 +1368,7 @@
     const afterImgDelete = async (r) => {
       setSelected(new Set()); setKeepers({});
       await loadImage();
-      if (r && r.failed && r.failed.length) setErr(r.failed.map(f=>"#"+f.image_id+" "+f.error).join(" · "));
+      if (r && r.failed && r.failed.length) setErr(failureText(r.failed,"image"));
     };
     const imgDups = (c) => {
       const k = keeperOfImg(c);
@@ -1390,6 +1414,11 @@
           order && order.tab===tab && order.filters===filters && order.keepMode===keepMode ? order.ranks : null);
     const visibleClusters = clusters.slice(0, visibleCount);
 
+    const imagePaths=id=>iClusters.flatMap(membersOf).find(m=>m.image_id===id)?.meta?.files||[];
+    const imageMany=(imageReview||[]).filter(id=>imagePaths(id).length>1);
+    const imageFiles=(imageReview||[]).reduce((n,id)=>n+Math.max(1,imagePaths(id).length),0);
+    // The files of one media are restored together: one line for them.
+    const binRows=[...(bin?.items||[]).reduce((m,x)=>m.set(x.group||x.key,[...(m.get(x.group||x.key)||[]),x]),new Map()).values()];
     const canEdit=!busy&&!pending&&!videoLocked&&!showPreview;
     const reviewRows=media==="video"&&!sampleMode?clusters.flatMap(group=>{
       const keep=keeperOf(group), all=membersOf(group);
@@ -1440,7 +1469,7 @@
         trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
     return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.3" : "DupChecker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.4" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
           e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
         e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
@@ -1496,17 +1525,19 @@
         e("p",null,tr("0 disables automatic purge. Expiry starts when a file enters trash and applies to existing files. Schedule pdc_retention.py on the server to purge expired files.","0 désactive la purge automatique. Le délai court depuis la mise en corbeille et concerne aussi les fichiers existants. Planifiez pdc_retention.py sur le serveur pour lancer la purge.")),
         videoLocked && e("p",null,tr("Restore and empty are available when the scan finishes or saves a checkpoint.", "Vous pourrez restaurer ou vider la corbeille à la fin de l’analyse ou après enregistrement de la pause.")),
         e("p",null,bin.items.length?tr("Restore puts the file back at its original path. Rescan in Stash to import it again. Original metadata is not restored.", "La restauration remet le fichier à son emplacement initial. Relancez une analyse dans Stash pour le réimporter. Les métadonnées d’origine ne sont pas restaurées."):tr("Trash is empty.", "La corbeille est vide.")),
-        bin.items.map(x=>e("div",{className:"pdc-event",key:x.key},
-          e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,x.kind+" #"+x.id+" · "+bytes(x.size)+" · "+new Date(x.at*1000).toLocaleString(locale())),
+        binRows.map(files=>[files[0],files]).map(([x,files])=>e("div",{className:"pdc-event",key:x.key},
+          e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,x.kind+" #"+x.id+" · "+bytes(files.reduce((n,f)=>n+f.size,0))+" · "+new Date(x.at*1000).toLocaleString(locale())),
             e("div",{className:"pdc-expiry text-info"},dueText(x)),
-            e("div",null,x.path),!x.ready&&e("span",{className:"text-warning"},tr("Unconfirmed file · check before restoring", "Fichier non confirmé · vérifiez avant de restaurer"))),
-          e(Button,{size:"sm",disabled:busy||videoLocked,onClick:()=>trashAction("restore",x.key)},tr("Restore file", "Restaurer le fichier")))),
+            ...files.map(f=>e("div",{key:f.key},f.path)),files.some(f=>!f.ready)&&e("span",{className:"text-warning"},tr("Unconfirmed file · check before restoring", "Fichier non confirmé · vérifiez avant de restaurer"))),
+          e(Button,{size:"sm",disabled:busy||videoLocked,onClick:()=>trashAction("restore",x.key)},files.length>1?tr("Restore ","Restaurer les ")+files.length+tr(" files"," fichiers"):tr("Restore file", "Restaurer le fichier")))),
         !!bin.items.length && e("div",{className:"pdc-confirm pdc-vhead"},
           e("strong",null,bytes(bin.items.reduce((n,x)=>n+x.size,0))+tr(" · Permanently delete all files listed above?", " · Supprimer définitivement tous les fichiers ci-dessus ?")),
           e(Button,{variant:"danger",disabled:busy||videoLocked||bin.items.some(x=>!x.ready),onClick:()=>trashAction("empty")},tr("Empty trash (", "Vider la corbeille (")+bin.items.length+")"))),
       imageReview && e(ReviewDialog,{title:trash?tr("Move images to trash", "Mettre les images à la corbeille"):tr("Permanent deletion", "Suppression définitive"),close:()=>setImageReview(null)},
         e("p",null,trash?tr("Files can be restored. Stash records and metadata will be removed.", "Les fichiers pourront être restaurés. Les fiches et métadonnées Stash seront supprimées."):tr("These images and files will be permanently deleted.", "Ces images et leurs fichiers seront définitivement supprimés.")),
-        e("p",null,imageReview.map(id=>"#"+id).join(", ")),
+        imageMany.length>0 && e("p",{className:"text-warning"},imageMany.length+tr(imageMany.length===1?" image has several files. All of them are removed: ":" images have several files. All of them are removed: ",imageMany.length===1?" image a plusieurs fichiers. Ils partent tous : ":" images ont plusieurs fichiers. Ils partent tous : ")+imageFiles+tr(" files in total."," fichiers au total.")),
+        imageMany.map(id=>e("div",{key:id,className:"pdc-event"},e("div",{style:{overflowWrap:"anywhere"}},e("strong",null,"#"+id),fileList(imagePaths(id))))),
+        e("p",null,imageReview.filter(id=>!imageMany.includes(id)).map(id=>"#"+id).join(", ")),
         e(Button,{variant:"danger",disabled:busy,onClick:confirmImages},(trash?tr("Move to trash (", "Mettre à la corbeille ("):tr("Delete permanently (", "Supprimer définitivement ("))+imageReview.length+")")),
       removal && e(RemovalReview,{trash,rows:removal,quality,client,locked:!canEdit,close:()=>setRemoval(null),submit:deleteSelected}),
       blacklist && e(ReviewDialog,{title:tr("Ignored media (", "Médias ignorés (")+blacklist.length+")",close:()=>setBlacklist(null)},
@@ -1698,7 +1729,7 @@
                     onSetKeeper: setKeeper, onDeleteCluster: deleteImgCluster, busy }))
                 : visibleClusters.map((c) => e(VideoCard, { key: c.parent.scene_id, cluster: c,
                     keeperId: keeperOf(c), keepLabel: keepLabelFor(c), dates, quality, selected,
-                    manual: keepMode === "MANUAL", busy, locked: videoLocked||busy||pending, single: trash||parked,
+                    manual: keepMode === "MANUAL", busy, locked: videoLocked||busy||pending,
                     onLocalIgnore:ignoreInGroup,onBlock:ids=>mediaList("block",ids),onRemove:ids=>setRemoval(reviewRows.filter(x=>ids.includes(x.id))),
                     onToggle: toggle, onAll: selAll, onSetKeeper: setVKeeper, onIgnore:(a,b)=>decide("ignore",a,b), onTransfer: transferMeta }))),
             clusters.length > visibleCount
@@ -1738,5 +1769,5 @@
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.21.3)`);
+  console.log(`${LOG} plugin loaded (v0.21.4)`);
 })();

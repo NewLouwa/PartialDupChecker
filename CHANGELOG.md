@@ -5,6 +5,13 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.21.4
+
+- The trash takes an image or a video that has several identical files: all of them move together, or none, and **Restore** brings them all back. The files are listed before you confirm.
+- Such a media is left alone when its files differ, when one also belongs to the kept copy, or when no kept copy is found on disk. This also applies with the trash off.
+- Files inside an archive are never touched.
+- Refusals are grouped by reason in one short sentence.
+
 ## 0.21.3
 
 - A pause asked while **Confirm only** was still choosing its pairs kept every action on the videos locked. It now frees them at once, and **Resume** chooses the pairs again.

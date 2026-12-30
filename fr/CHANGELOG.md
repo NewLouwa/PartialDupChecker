@@ -2,6 +2,13 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.21.4
+
+- La corbeille accepte une image ou une vidéo qui a plusieurs fichiers identiques : ils partent tous ensemble, ou aucun, et **Restaurer** les remet tous. Leur liste s’affiche avant la confirmation.
+- Un tel média n’est pas touché si ses fichiers diffèrent, si l’un d’eux appartient aussi à la copie conservée, ou si aucune copie conservée n’est trouvée sur le disque. C’est aussi le cas sans corbeille.
+- Les fichiers placés dans une archive ne sont jamais touchés.
+- Les refus sont regroupés par raison, en une phrase courte.
+
 ## 0.21.3
 
 - Une pause demandée pendant que **Confirmer uniquement** choisissait encore ses paires laissait toutes les actions sur les vidéos bloquées. Elle les libère maintenant tout de suite, et **Reprendre** choisit de nouveau les paires.

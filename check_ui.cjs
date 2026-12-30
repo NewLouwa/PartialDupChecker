@@ -26,7 +26,7 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  group.edges.push({a:3,b:1,level:"PART",confidence:.91,runs:[{a_start:1,b_start:3,a_end:4,b_end:6}]});
  window.actions=[];
  let status=location.pathname==="/sample"?{scope:"video",running:true,worker_alive:false,reconfirm:true,phase:"confirming",parked:true,paused:true,confirmed:20,confirm_total:40}:{},ignored=false;
- const client={query:async()=>({data:{findScenes:{scenes:[1,2,3].map(id=>({id,files:Array(window.many===id?2:1).fill({id,width:id===1?1920:1280,height:id===1?1080:720,size:1073741824})}))}}}),
+ const client={query:async()=>({data:{findScenes:{scenes:[1,2,3].map(id=>({id,files:Array(window.many===id?2:1).fill().map((_,n)=>({id,path:"/x/"+id+"-"+n+".mp4",width:id===1?1920:1280,height:id===1?1080:720,size:1073741824}))}))}}}),
  mutate:async({variables:{args}})=>{
  window.actions.push(args.action);
  if(location.pathname==="/position"){
@@ -44,6 +44,9 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
    return {data:{runPluginOperation:{items:(window.blocked||[]).map(scene_id=>({scene_id,title:"Blocked"}))}}};
  }
  if(args.action==="delete_scenes"){window.removed=args.scene_ids;window.usedTrash=args.trash;return {data:{runPluginOperation:{deleted:args.scene_ids}}};}
+ if(args.action==="image_clusters")return {data:{runPluginOperation:{count:1,summary:{},clusters:[{size:7,parent:{image_id:10,meta:{w:9,h:9,files:["/x/10.jpg"]}},members:[11,12,13,14,15,16,17].map(i=>({image_id:i,d:0,meta:{w:5,h:5,files:i===11?["/x/one/a.jpg","/x/two/a.jpg"]:["/x/"+i+".jpg"]}}))}]}}};
+ if(args.action==="delete_images"){window.pair=true;return {data:{runPluginOperation:{deleted:[],failed:args.image_ids.map(image_id=>({image_id,error:"x",code:image_id===17?"no_copy":"different"}))}}};}
+ if(args.action==="trash"&&window.pair)return {data:{runPluginOperation:{server_time:86401,retention_days:30,token:"t",items:["one","two"].map(key=>({id:11,kind:"image",key,group:"g",parts:2,path:key+".jpg",size:5,at:1,ready:true}))}}};
  if(args.action==="set_config")return {data:{runPluginOperation:args.config}};
  if(args.action==="trash"){
    if(args.kind==="empty")window.emptyToken=args.token;
@@ -265,10 +268,27 @@ const {chromium}=require("playwright-core"), fs=require("fs"), assert=require("n
  await click("Pause"); await page.getByText("Checkpoint saved").waitFor();
  assert.equal(await page.locator(".pdc-locked").count(),0);
  for(const name of actions)assert(await tile.getByRole("button",{name,exact:true}).isEnabled(),name);
- // The trash takes a scene with one file only: the other gets a link to Stash.
- assert.equal(await page.getByRole("link",{name:"Delete them in Stash"}).getAttribute("href"),"/scenes/3");
+ // A scene with two files goes whole: both are listed before the click.
+ await page.getByRole("button",{name:"Delete file"}).last().click();
+ await page.getByText("2 identical files, all removed:").waitFor();
+ assert.match(await page.locator(".pdc-files").innerText(),/3-0\.mp4\s+\/x\/3-1\.mp4/);
+ await click("Close");
  await tile.locator("input[type=checkbox]").check();
  for(const name of [/^Delete selected/,/^Ignore selected/])assert(await page.getByRole("button",{name}).first().isEnabled(),String(name));
+ // Images: the files are listed, refusals share one sentence, a media is one line in the trash.
+ await page.locator(".pdc-language select").selectOption("fr");
+ await click("Images");
+ await page.locator(".pdc-img-item").first().waitFor();
+ await click("Supprimer 7 doublons");
+ await page.getByText("1 image a plusieurs fichiers. Ils partent tous : 8 fichiers au total.").waitFor();
+ assert.match(await page.locator(".pdc-files").innerText(),/two\/a\.jpg/);
+ await click("Mettre à la corbeille (7)");
+ const said=await page.locator(".pdc-error").innerText();
+ assert.match(said,/6 images non supprimées : leurs fichiers ne sont pas identiques/);
+ assert.match(said,/1 image \(#17\) non supprimée : aucune copie/);
+ await click("Corbeille");
+ await page.getByRole("button",{name:"Restaurer les 2 fichiers"}).waitFor();
+ assert.equal(await page.getByRole("button",{name:/^Restaurer le/}).count(),1);
  assert.deepEqual(errors,[]);
  console.log("UI OK");
  }finally{await browser.close()}

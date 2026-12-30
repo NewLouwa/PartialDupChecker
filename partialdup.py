@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.21.3"
+VERSION = "0.21.4"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -1836,13 +1836,15 @@ def _image_clusters(conn, server_connection, max_distance=None):
     meta = {}
     if server_connection:
         found = _still_there(server_connection, "image", ids,
-                             "id title created_at visual_files{ ... on ImageFile { width height size }}")
+                             "id title created_at visual_files{ ... on ImageFile { width height size path }"
+                             " ... on VideoFile { width height size path }}")
         for im in found.values():
             vf = (im.get("visual_files") or [{}])[0]
             meta[int(im["id"])] = {
                 "title": im.get("title") or "", "w": vf.get("width") or 0,
                 "h": vf.get("height") or 0, "size": vf.get("size") or 0,
                 "date": im.get("created_at") or "",
+                "files": [f["path"] for f in im.get("visual_files") or [] if f.get("path")],
             }
         # An image removed from Stash since the scan is not a duplicate any more.
         gone = [i for i in ids if i not in meta]
@@ -2513,66 +2515,172 @@ def _restore_payload(item, payload):
                 os.fsync(out.fileno())
             if target.stat().st_size != item["size"]:
                 raise PdcError("Incomplete copy. Original remains in trash.")
+            os.utime(target, ns=(payload.stat().st_atime_ns, item["identity"][1]))
         payload.unlink()
 
 
-def _stage_media(kind, sid, expected=None):
+class Refused(PdcError):
+    """A media left untouched, with the reason as a code for the page."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+_FILE = "path size fingerprints{type value}"
+_FILES = {"scene": "files{%s}" % _FILE,
+          "image": "visual_files{... on ImageFile{%s} ... on VideoFile{%s}}" % (_FILE, _FILE)}
+
+
+def _files_of(kind, item):
+    return (item or {}).get("files" if kind == "scene" else "visual_files") or []
+
+
+def _kept_with(conn, kind, ids):
+    """{id: the media matched with it, directly or not, that are not being removed}."""
+    if kind == "scene":
+        rows = conn.execute(
+            "SELECT scene_a,scene_b FROM groups WHERE "
+            "NOT EXISTS (SELECT 1 FROM ignored_media WHERE scene_id IN (scene_a,scene_b)) "
+            "AND NOT EXISTS (SELECT 1 FROM ignored_pairs WHERE "
+            "lo=min(scene_a,scene_b) AND hi=max(scene_a,scene_b))")
+    else:
+        rows = conn.execute("SELECT image_a,image_b FROM image_groups WHERE distance<=?",
+                            (_get_config(conn)["image_dup_hamming"],))
+    ids, out = set(ids), {}
+    for group in _components([(r[0], r[1], None) for r in rows]):
+        rest = set(group) - ids
+        for i in ids.intersection(group):
+            out[i] = rest
+    return out
+
+
+def _check_files(kind, files, kept):
+    """A media with several files goes whole, and only if nothing unique goes with it."""
+    from pathlib import Path
+    if len(files) < 2:
+        return
+    def prints(f):
+        return {x["type"]: x["value"] for x in f.get("fingerprints") or []
+                if x["type"] in ("md5", "oshash")}
+    first = prints(files[0])
+    for f in files[1:]:
+        other = prints(f)
+        common = first.keys() & other.keys()
+        if (not common or any(first[k] != other[k] for k in common)
+                or int(f["size"]) != int(files[0]["size"])):
+            raise Refused("different", "Its files are not identical")
+    keepers = _still_there(_SERVER_CONNECTION, kind, kept, "id " + _FILES[kind]) if kept else {}
+    held = [f for item in keepers.values() for f in _files_of(kind, item) if f.get("path")]
+    if {f["path"] for f in files} & {f["path"] for f in held}:
+        raise Refused("shared", "A file also belongs to the kept copy")
+    def there(f):
+        path = Path(f["path"])
+        return path.is_file() and path.stat().st_size == int(f["size"])
+    if not any(there(f) for f in held):
+        raise Refused("no_copy", "No kept copy found on disk")
+
+
+def _stage_media(kind, sid, expected=None, kept=()):
+    """Move every file of a media to the trash, or none. One record for each file."""
     import uuid
     from pathlib import Path
-    video = kind == "scene"
-    field = "findScene" if video else "findImage"
-    details = "files{path size}" if video else "visual_files{... on ImageFile{path size}}"
+    field = "findScene" if kind == "scene" else "findImage"
     data = _gql_data(_SERVER_CONNECTION,
-        "query($id:ID!){configuration{general{stashes{path}}} "+field+"(id:$id){"+details+"}}",
+        "query($id:ID!){configuration{general{stashes{path}}} "+field+"(id:$id){"+_FILES[kind]+"}}",
         {"id": str(sid)})
-    files = (data.get(field) or {}).get("files" if video else "visual_files") or []
-    if len(files) != 1 or not files[0].get("path"):
-        raise PdcError("Trash requires one standalone media file")
-    src = Path(files[0]["path"])
-    if not src.is_absolute() or (video and str(src) != expected):
-        raise PdcError("File changed. Refresh the index.")
-    identity = _file_identity(src)
-    if int(files[0]["size"]) != identity[0]:
-        raise PdcError("File size changed. Refresh Stash.")
-    roots = [Path(s["path"]).resolve() for s in data["configuration"]["general"]["stashes"]]
-    roots = [r for r in roots if r in src.parents and r.stat().st_dev == src.stat().st_dev]
-    if not roots or ".dupchecker-trash" in src.parts:
-        raise PdcError("No safe trash location on this volume")
-    folder = min(roots, key=lambda r:len(r.parts)) / ".dupchecker-trash"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    if folder.resolve() != folder:
-        raise PdcError("Unsafe trash path")
-    key = uuid.uuid4().hex
-    payload = folder / (key + ".pdc-trash")
-    record = _bin_dir() / (key + ".json")
-    item = dict(key=key, path=str(src), stored=str(payload), identity=identity,
-                kind=kind, id=sid, at=time.time(), size=identity[0])
-    with record.open("x") as f:
-        json.dump(item, f)
-        f.flush()
-        os.fsync(f.fileno())
-    try:
+    files = _files_of(kind, data.get(field))
+    if not files or not all(f.get("path") for f in files):
+        raise Refused("no_file", "No file to move to the trash")
+    if kind == "scene" and str(Path(files[0]["path"])) != expected:
+        raise Refused("changed", "File changed. Refresh the index.")
+    if any(parent.is_file() for f in files for parent in Path(f["path"]).parents):
+        raise Refused("archive", "The file is inside an archive, which is never modified")
+    _check_files(kind, files, kept)
+    libraries = [Path(s["path"]).resolve() for s in data["configuration"]["general"]["stashes"]]
+    at, group, staged = time.time(), uuid.uuid4().hex, []
+    for f in files:
+        src = Path(f["path"])
+        if not src.is_absolute():
+            raise Refused("changed", "File changed. Refresh the index.")
+        if not os.path.lexists(src):
+            raise Refused("missing", "File missing from the disk")
+        identity = _file_identity(src)
+        if int(f["size"]) != identity[0]:
+            raise Refused("changed", "File size changed. Refresh Stash.")
+        roots = [r for r in libraries if r in src.parents and r.stat().st_dev == src.stat().st_dev]
+        if not roots or ".dupchecker-trash" in src.parts:
+            raise PdcError("No safe trash location on this volume")
+        folder = min(roots, key=lambda r:len(r.parts)) / ".dupchecker-trash"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.resolve() != folder:
+            raise PdcError("Unsafe trash path")
+        key = uuid.uuid4().hex
+        payload = folder / (key + ".pdc-trash")
         if os.path.lexists(payload):
             raise PdcError("Trash destination already exists")
-        os.rename(src, payload)
-    except Exception:
-        record.unlink()
-        raise
-    return item, record, payload
-
-
-def _destroy_with_trash(kind, sid, expected, destroy):
-    item, record, payload = _stage_media(kind, sid, expected)
+        item = dict(key=key, path=str(src), stored=str(payload), identity=identity,
+                    kind=kind, id=sid, at=at, size=identity[0])
+        if len(files) > 1:
+            item.update(group=group, parts=len(files))
+        staged.append((item, _bin_dir() / (key + ".json"), payload))
     try:
-        if _file_identity(payload) != item["identity"]:
+        # Every record is on disk before the first file moves: a crash loses track of nothing.
+        for item, record, _ in staged:
+            with record.open("x") as f:
+                json.dump(item, f)
+                f.flush()
+                os.fsync(f.fileno())
+        for item, _, payload in staged:
+            os.rename(item["path"], payload)
+    except Exception:
+        _restore_media(staged)
+        raise
+    return staged
+
+
+def _restore_media(staged):
+    """Put back every file of a media, or none, then forget their records."""
+    from pathlib import Path
+    away = []
+    for item, _, payload in staged:
+        target = Path(item["path"])
+        if os.path.lexists(payload):
+            if os.path.lexists(target):
+                raise PdcError("Original path unavailable or already occupied")
+            away.append((item, payload))
+        elif not os.path.lexists(target) or _file_identity(target) != item["identity"]:
+            raise PdcError("Trash file missing")
+        # Else a crash left this file where it was: only its record goes.
+    back = []
+    try:
+        for item, payload in away:
+            _restore_payload(item, payload)
+            back.append((item, payload))
+    except Exception:
+        for item, payload in back:
+            os.rename(item["path"], payload)
+        raise
+    for _, record, _ in staged:
+        record.unlink(missing_ok=True)
+
+
+def _destroy_with_trash(kind, sid, expected, destroy, kept=()):
+    staged = _stage_media(kind, sid, expected, kept)
+    try:
+        if any(_file_identity(payload) != item["identity"] for item, _, payload in staged):
             raise PdcError("Moved file could not be verified")
         destroy()
     except Exception:
-        _restore_payload(item, payload)
-        record.unlink()
+        _restore_media(staged)
         raise
     # Only successfully detached files are eligible for permanent removal.
-    record.rename(record.with_suffix(".ready"))
+    for _, record, _ in staged:
+        record.rename(record.with_suffix(".ready"))
+
+
+def _failure(key, sid, exc):
+    return {key: sid, "error": str(exc), "code": getattr(exc, "code", None)}
 
 
 def _trash_snapshot():
@@ -2630,16 +2738,17 @@ def action_trash(args):
                 raise PdcError("Wait for the scan to finish.")
             if op == "empty" and not all(item["ready"] for item,_,_ in entries):
                 raise PdcError("Unconfirmed file in trash. Restore it first.")
-            for item, record, payload in entries:
-                if op == "restore":
-                    if item["key"] != args.get("key"):
-                        continue
-                    _restore_payload(item, payload)
-                else:
+            if op == "restore":
+                # The files of one media come back together.
+                picked = [x for x in entries if x[0]["key"] == args.get("key")]
+                group = picked and picked[0][0].get("group")
+                _restore_media([x for x in entries if x[0].get("group") == group] if group else picked)
+            else:
+                for item, record, payload in entries:
                     if _file_identity(payload) != item["identity"]:
                         raise PdcError("Trash file changed")
                     payload.unlink()
-                record.unlink()
+                    record.unlink()
             return _trash_view(conn, _trash_snapshot()[1])
     finally:
         conn.close()
@@ -2656,6 +2765,7 @@ def action_delete_scenes(args):
     deleted, failed, gone = [], [], []
     conn = _connect()
     try:
+        kept = _kept_with(conn, "scene", ids)
         for sid in dict.fromkeys(ids):
             try:
                 with conn:
@@ -2665,8 +2775,9 @@ def action_delete_scenes(args):
                         raise PdcError("Wait for the confirmation to save its pause before deleting.")
                     if conn.execute("SELECT 1 FROM ignored_media WHERE scene_id=?", (sid,)).fetchone():
                         raise PdcError("Ignored media cannot be deleted")
-                    if _gql_data(_SERVER_CONNECTION, "query($id:ID!){findScene(id:$id){id}}",
-                                 {"id": str(sid)}).get("findScene", True) is None:
+                    found = _gql_data(_SERVER_CONNECTION, "query($id:ID!){findScene(id:$id){id %s}}" % _FILES["scene"],
+                                      {"id": str(sid)}).get("findScene", {})
+                    if found is None:
                         gone.append(sid)        # deleted from Stash since the scan: nothing left to do
                         continue
                     if st.get("parked"):
@@ -2684,13 +2795,13 @@ def action_delete_scenes(args):
                             "query($id:ID!){findScene(id:$id){files{path duration fingerprints{type value}}}}",
                             {"id":str(sid)})
                         files = (live.get("findScene") or {}).get("files") or []
-                        if not indexed or len(files)!=1 or files[0].get("path")!=indexed["path"]:
-                            raise PdcError("File changed or multiple files attached. Review this scene in Stash.")
+                        if not indexed or not files or files[0].get("path")!=indexed["path"]:
+                            raise Refused("changed", "File changed. Refresh the index.")
                         f = files[0]
                         fp = {x["type"]:x["value"] for x in f.get("fingerprints") or []}
                         key = _file_hash(dict(f,oshash=fp.get("oshash"),phash=fp.get("phash")))
                         if not (indexed["file_hash"] or "").startswith(key+"|"):
-                            raise PdcError("File fingerprint changed. Refresh the index.")
+                            raise Refused("changed", "File fingerprint changed. Refresh the index.")
                     trash = delete_file and _trash_mode(conn, args)
 
                     def destroy():
@@ -2704,8 +2815,10 @@ def action_delete_scenes(args):
                         row = conn.execute("SELECT path FROM scenes WHERE scene_id=?", (sid,)).fetchone()
                         if not row:
                             raise PdcError("Scene no longer indexed")
-                        _destroy_with_trash("scene", sid, row[0], destroy)
+                        _destroy_with_trash("scene", sid, row[0], destroy, kept.get(sid, ()))
                     else:
+                        if delete_file:
+                            _check_files("scene", _files_of("scene", found), kept.get(sid, ()))
                         destroy()
                     _decision(conn,"trash_file" if trash else "delete_file" if delete_file else "remove_scene",sid)
                     for table in ("scenes","segments","hash_bands"):
@@ -2713,7 +2826,7 @@ def action_delete_scenes(args):
                     conn.execute("DELETE FROM groups WHERE scene_a=? OR scene_b=?", (sid,sid))
                 deleted.append(sid)
             except Exception as exc:
-                failed.append({"scene_id":sid,"error":str(exc)})
+                failed.append(_failure("scene_id", sid, exc))
     finally:
         conn.close()
     return {"deleted":deleted,"failed":failed,"gone":gone}
@@ -2806,23 +2919,31 @@ def action_delete_images(args):
 
     deleted, failed = [], []
     # Deleted from Stash since the scan: nothing left to do for these.
-    there = _still_there(sc, "image", ids)
+    there = _still_there(sc, "image", ids, "id " + _FILES["image"])
     gone = [x for x in dict.fromkeys(ids) if x not in there]
     ids = [x for x in ids if x in there]
     if delete_file:
         conn = _connect()
         try:
+            kept = _kept_with(conn, "image", ids)
             if _trash_mode(conn, args):
                 for sid in dict.fromkeys(ids):
                     try:
                         with conn:
                             conn.execute("BEGIN IMMEDIATE")
                             _trash_mode(conn, args)
-                            _destroy_with_trash("image",sid,None,lambda: _destroy([sid],False))
+                            _destroy_with_trash("image",sid,None,lambda: _destroy([sid],False), kept.get(sid, ()))
                         deleted.append(sid)
                     except Exception as exc:
-                        failed.append({"image_id":sid,"error":str(exc)})
+                        failed.append(_failure("image_id", sid, exc))
                 ids = []
+            else:
+                for sid in list(dict.fromkeys(ids)):
+                    try:
+                        _check_files("image", _files_of("image", there[sid]), kept.get(sid, ()))
+                    except Exception as exc:
+                        failed.append(_failure("image_id", sid, exc))
+                        ids = [x for x in ids if x != sid]
         finally:
             conn.close()
     chunk = 100
@@ -2837,7 +2958,7 @@ def action_delete_images(args):
                     _destroy([x])
                     deleted.append(int(x))
                 except Exception as ex:
-                    failed.append({"image_id": x, "error": str(ex)})
+                    failed.append(_failure("image_id", x, ex))
     if deleted or gone:
         conn = _connect()
         try:

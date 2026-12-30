@@ -1104,6 +1104,119 @@ class ClusterTests(unittest.TestCase):
                 self.assertFalse(partialdup.action_trash(dict(kind="empty",token=snapshot["token"]))["items"])
                 self.assertFalse(Path(snapshot["items"][0]["stored"]).exists())
 
+    def test_a_media_with_several_files_goes_and_comes_back_whole(self):
+        from pathlib import Path
+        partialdup._SERVER_CONNECTION = {"Port": 9999}
+        for kind in ("image", "scene"):
+            for sent_to_trash in (True, False):
+                with self.subTest(kind=kind, trash=sent_to_trash), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp).resolve()
+                    (root / "a").mkdir()
+                    (root / "bin").mkdir()
+                    twins = [root / "one.jpg", root / "a" / "two.jpg"]
+                    kept = root / "kept.jpg"
+                    for f in twins:
+                        f.write_bytes(b"copy")
+                    kept.write_bytes(b"larger copy")
+                    def shown(path, md5):
+                        return dict(path=str(path), size=path.stat().st_size if path.exists() else 4,
+                                    fingerprints=[dict(type="md5", value=md5), dict(type="phash", value="p")])
+                    files = {30: [shown(f, "x") for f in twins], 50: [shown(kept, "y")]}
+                    many, one = ("findImages", "findImage") if kind == "image" else ("findScenes", "findScene")
+                    held = "visual_files" if kind == "image" else "files"
+                    accept, destroyed = [True], []
+                    def fake(sc, q, v=None):
+                        if "Destroy" in q:
+                            if accept[0]:
+                                destroyed.append(v["i"]["delete_file"])
+                            return {"imagesDestroy": accept[0], "sceneDestroy": accept[0]}
+                        if many in q:
+                            return {many: {kind + "s": [{"id": str(i), held: files[i]} for i in v["ids"] if i in files]}}
+                        return {one: {"id": v["id"], held: files[int(v["id"])]},
+                                "configuration": {"general": {"stashes": [{"path": str(root)}]}}}
+                    with self.conn:
+                        partialdup._meta_set(self.conn, "config", {"temporary_trash": sent_to_trash})
+                        for table in ("image_groups", "groups", "scenes"):
+                            self.conn.execute("DELETE FROM " + table)
+                        self.conn.execute("INSERT INTO image_groups VALUES(50,30,0,0)")
+                        self.conn.execute("INSERT INTO groups(level,scene_a,scene_b) VALUES('DUPLICATE',50,30)")
+                        self.conn.execute("INSERT INTO scenes(scene_id,path) VALUES(30,?)", (str(twins[0]),))
+                    def delete(*ids):
+                        ids = list(ids or (30,))
+                        if kind == "image":
+                            return partialdup.action_delete_images(dict(image_ids=ids, trash=sent_to_trash))
+                        return partialdup.action_delete_scenes(dict(scene_ids=ids, trash=sent_to_trash))
+                    def refused(code, *ids):
+                        res = delete(*ids)
+                        self.assertEqual([f["code"] for f in res["failed"] if 30 in f.values()], [code], res)
+                        self.assertEqual([f.read_bytes() for f in twins], [b"copy"] * 2)
+                        self.assertEqual(list((root / "bin").iterdir()), [])
+                    with patch.object(partialdup, "_gql_data", fake), \
+                         patch.object(partialdup, "_bin_dir", return_value=root / "bin"):
+                        good = files[30]
+                        files[30] = [good[0], shown(twins[1], "other")]
+                        refused("different")
+                        files[30] = [good[0], dict(good[1], fingerprints=[dict(type="phash", value="p")])]
+                        refused("different")
+                        files[30] = good
+                        files[50].append(good[1])
+                        refused("shared")
+                        files[50].pop()
+                        kept.rename(root / "elsewhere")
+                        refused("no_copy")
+                        (root / "elsewhere").rename(kept)
+                        self.assertEqual(destroyed, [])
+                        if not sent_to_trash:
+                            self.assertEqual(delete()["deleted"], [30])
+                            self.assertEqual(destroyed, [True])
+                            continue
+                        accept[0] = False
+                        refused(None)                       # Stash says no: both files are back
+                        accept[0] = True
+                        twins[1].rename(root / "gone")
+                        self.assertEqual(delete()["failed"][0]["code"], "missing")
+                        self.assertTrue(twins[0].exists())
+                        (root / "gone").rename(twins[1])
+                        real, moves = os.rename, []
+                        def breaks(a, b):
+                            if str(b).endswith(".pdc-trash"):
+                                moves.append(a)
+                                if len(moves) == 2:
+                                    raise OSError("disk")
+                            return real(a, b)
+                        with patch.object(partialdup.os, "rename", breaks):
+                            refused(None)                   # the second move fails: the first is undone
+                        self.assertEqual(delete()["deleted"], [30])
+                        self.assertEqual(destroyed, [False])
+                        self.assertFalse(any(f.exists() for f in twins))
+                        self.assertEqual(kept.read_bytes(), b"larger copy")
+                        bin_ = partialdup.action_trash({})
+                        self.assertEqual([(x["parts"], x["ready"]) for x in bin_["items"]], [(2, True)] * 2)
+                        restore = dict(kind="restore", key=bin_["items"][1]["key"], token=bin_["token"])
+                        twins[1].write_bytes(b"new")        # one place is taken: nothing comes back
+                        with self.assertRaises(partialdup.PdcError):
+                            partialdup.action_trash(restore)
+                        self.assertFalse(twins[0].exists())
+                        self.assertEqual(twins[1].read_bytes(), b"new")
+                        twins[1].unlink()
+                        self.assertEqual(partialdup.action_trash(restore)["items"], [])
+                        self.assertEqual([f.read_bytes() for f in twins], [b"copy"] * 2)
+
+    def test_an_image_in_an_archive_is_left_alone(self):
+        from pathlib import Path
+        partialdup._SERVER_CONNECTION = {"Port": 9999}
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp).resolve() / "pack.zip"
+            pack.write_bytes(b"zip")
+            files = [dict(path=str(pack / "one.jpg"), size=4)]
+            fake = lambda sc, q, v=None: {"findImage": {"visual_files": files},
+                                          "configuration": {"general": {"stashes": [{"path": tmp}]}}}
+            with patch.object(partialdup, "_gql_data", fake):
+                with self.assertRaises(partialdup.Refused) as refusal:
+                    partialdup._stage_media("image", 7)
+            self.assertEqual(refusal.exception.code, "archive")
+            self.assertEqual(pack.read_bytes(), b"zip")
+
     def test_delete_scenes_purges_index(self):
         partialdup._SERVER_CONNECTION = {"Scheme": "http", "Port": 9999,
                                          "SessionCookie": {"Name": "s", "Value": "v"}}
