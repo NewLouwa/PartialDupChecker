@@ -5,6 +5,12 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.21.2
+
+- Images and videos deleted from Stash since the scan are skipped. One missing item no longer stops the page ("image with id ... not found") or a deletion.
+- The language follows that of the Stash interface until you choose one in the header.
+- **Delete file** has its own place at the bottom of each video, away from **Merge**.
+
 ## 0.21.1
 
 - The image scan has its own status. A video scan that runs or stays paused no longer hides the image duplicates or holds back a new image scan.

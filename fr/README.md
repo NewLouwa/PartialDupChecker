@@ -39,7 +39,7 @@ Si la source NewLouwa existe déjà, conservez son chemin et mettez à jour le p
    ```
 
 3. Sélectionnez **Partial Duplicate Checker**, lancez l’installation et actualisez la page. Ouvrez **Partial Dup** dans le menu.
-4. Choisissez **Language → Français**. L’entrée du menu devient **Doublons**. Le navigateur mémorise ce choix pour cette instance de Stash.
+4. La langue suit celle de Stash. Pour en changer, utilisez **Language** dans l’en-tête. L’entrée du menu devient **Doublons**. Le navigateur mémorise ce choix pour cette instance de Stash.
 
 Python 3, FFmpeg et FFprobe doivent être accessibles dans l’environnement de Stash. Avec Docker, vérifiez leur présence dans le conteneur. Python utilise `requests`, `Pillow` et `numpy`. Le paquet propose une version de secours de NumPy pour Alpine x86-64 avec CPython 3.12. Consultez les [détails du paquet](SOURCE.md).
 

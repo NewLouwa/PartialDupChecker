@@ -49,7 +49,7 @@ _VENDOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_vendor")
 if os.path.isdir(_VENDOR) and _VENDOR not in sys.path:
     sys.path.append(_VENDOR)
 
-VERSION = "0.21.1"
+VERSION = "0.21.2"
 PLUGIN_ID = "partial_dup_checker"
 LOG_PREFIX = "[partialdup]"
 
@@ -142,11 +142,11 @@ def _still_there(sc, kind, ids, fields="id"):
     ids = sorted({int(i) for i in ids})
     if not ids:
         return {}
-    many = "findScenes(scene_ids" if kind == "scene" else "findImages(image_ids"
+    many = "findScenes" if kind == "scene" else "findImages"
     try:
-        data = _gql_data(sc, "query($ids:[Int!]){found:%s:$ids, filter:{per_page:-1}){items:%ss{%s}}}"
-                         % (many, kind, fields), {"ids": ids})
-        return {int(x["id"]): x for x in data["found"]["items"]}
+        data = _gql_data(sc, "query($ids:[Int!]){%s(%s_ids:$ids, filter:{per_page:-1}){%ss{%s}}}"
+                         % (many, kind, kind, fields), {"ids": ids})
+        return {int(x["id"]): x for x in data[many][kind + "s"]}
     except PdcError as ex:
         if "not found" not in str(ex):
             raise
@@ -2658,7 +2658,8 @@ def action_delete_scenes(args):
                         raise PdcError("Wait for the confirmation to save its pause before deleting.")
                     if conn.execute("SELECT 1 FROM ignored_media WHERE scene_id=?", (sid,)).fetchone():
                         raise PdcError("Ignored media cannot be deleted")
-                    if not _still_there(_SERVER_CONNECTION, "scene", [sid]):
+                    if _gql_data(_SERVER_CONNECTION, "query($id:ID!){findScene(id:$id){id}}",
+                                 {"id": str(sid)}).get("findScene", True) is None:
                         gone.append(sid)        # deleted from Stash since the scan: nothing left to do
                         continue
                     if st.get("parked"):

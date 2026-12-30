@@ -2,6 +2,12 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.21.2
+
+- Les images et les vidéos supprimées de Stash depuis l’analyse sont ignorées. Un seul élément absent ne bloque plus la page (« image with id ... not found ») ni une suppression.
+- La langue suit celle de l’interface de Stash tant que vous n’en choisissez pas une dans l’en-tête.
+- **Supprimer le fichier** a sa propre place en bas de chaque vidéo, loin de **Fusionner**.
+
 ## 0.21.1
 
 - L’analyse des images a son propre état. Une analyse de vidéos en cours ou en pause ne masque plus les doublons d’images et n’empêche plus d’en lancer une.

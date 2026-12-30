@@ -22,13 +22,15 @@ def check():
             if lost:
                 out = {"errors": [{"message": f"{kind} with id {lost[0]} not found"}], "data": None}
             elif "ids" in v:
-                out = {"data": {"found": {"items": [{"id": str(i)} for i in v["ids"]]}}}
+                out = {"data": {f"find{kind.capitalize()}s": {kind + "s": [{"id": str(i)} for i in v["ids"]]}}}
             elif "imagesDestroy" in q:
                 images.difference_update(map(int, v["i"]["ids"]))
                 out = {"data": {"imagesDestroy": True}}
             elif "sceneDestroy" in q:
                 scenes.discard(int(v["i"]["id"]))
                 out = {"data": {"sceneDestroy": True}}
+            elif "id" in v:
+                out = {"data": {"findScene": {"id": v["id"]} if int(v["id"]) in scenes else None}}
             elif "per_page:0" in q:
                 out = {"data": {"findImages": {"count": len(images)}}}
             else:

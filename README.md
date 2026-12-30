@@ -39,7 +39,7 @@ Keep the existing NewLouwa source path and use **Installed Plugins** for updates
    ```
 
 3. Select **Partial Duplicate Checker**, click **Install**, then refresh the page. Open **Partial Dup** in the navigation menu.
-4. For French, choose **Language → Français**. The browser remembers the choice for this Stash instance.
+4. The language follows that of Stash. To change it, use **Language** in the header. The browser remembers the choice for this Stash instance.
 
 Run Python 3, FFmpeg and FFprobe in the same environment as Stash. For Docker, check inside the container. Python needs `requests`, `Pillow` and `numpy`. The plugin package includes a NumPy fallback for Alpine x86-64 with CPython 3.12. See [platform and package details](SOURCE.md).
 

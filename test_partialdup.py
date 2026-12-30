@@ -1065,6 +1065,8 @@ class ClusterTests(unittest.TestCase):
         seen = []
 
         def fake(sc, q, v=None):
+            if "findScene" in q:
+                return {"findScene": {"id": v["id"]}}
             seen.append(v["i"]["id"])
             return {"sceneDestroy": True}
 
@@ -1149,7 +1151,7 @@ class ImageScanTests(unittest.TestCase):
              patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 1}):
             r = partialdup.action_image_clusters({})
         self.assertEqual(r["count"], 1)  # image 4 is gone from Stash
-        self.assertEqual((r["summary"]["pairs_left"], r["summary"]["library"]), (2, 9))
+        self.assertEqual((r["summary"]["pairs_left"], r["summary"]["library"]), (1, 9))  # its pair is dropped
         partialdup._set_image_status(conn, phase="img-matching", running=True, worker_pid=os.getpid())
         with patch.object(partialdup, "_SERVER_CONNECTION", {"Port": 1}):
             self.assertTrue(partialdup.action_task_scan_images({})["skipped"])

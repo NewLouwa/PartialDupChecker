@@ -4,7 +4,7 @@ English · [Français](fr/HELP.md)
 
 ## Language
 
-Choose **Language → Français** or **Langue → English** in the header. This preference belongs to the current browser. It does not modify scan settings, titles, paths or API data.
+The language follows that of the Stash interface. To change it, choose **Language → Français** or **Langue → English** in the header. This preference belongs to the current browser. It does not modify scan settings, titles, paths or API data.
 
 ## Requirements
 
