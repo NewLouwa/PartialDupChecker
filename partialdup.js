@@ -333,6 +333,8 @@
   ];
   const isNavPref = (v) => NAV_PREFS().some((p) => p[0] === v);
   let navPrefServer = null;
+  const navListeners = new Set();
+  const refreshNav = () => navListeners.forEach(update => update());
   try {
     window.fetch("/graphql", {
       method: "POST", credentials: "same-origin",
@@ -343,8 +345,10 @@
       if (!chosen && stash && /^fr\b/i.test(stash.language || "")) { language = "fr"; if (onLanguage) onLanguage(language); }
       const p = j && j.data && j.data.configuration && j.data.configuration.plugins;
       const v = p && p[PLUGIN_ID] && p[PLUGIN_ID].nav_display;
-      if (typeof v === "string" && isNavPref(v.trim().toLowerCase()))
+      if (typeof v === "string" && isNavPref(v.trim().toLowerCase())) {
         navPrefServer = v.trim().toLowerCase();
+        refreshNav();
+      }
     }).catch(() => { /* not critical */ });
   } catch (ex) { /* not critical */ }
   const getNavPrefLocal = () => {
@@ -360,6 +364,7 @@
       if (v) window.localStorage.setItem(NAV_PREF_KEY, v);
       else window.localStorage.removeItem(NAV_PREF_KEY);
     } catch (ex) { /* private mode */ }
+    refreshNav();
   };
 
   const navigateTo = (path) => {
@@ -1469,7 +1474,7 @@
         trash?tr("Use temporary trash", "Utiliser la corbeille temporaire"):tr("Trash off · permanent deletion", "Corbeille désactivée · suppression définitive"));
     return e("div", { className: "pdc-page", lang },
       e("div", { className: "pdc-header" },
-        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.4" : "DupChecker"),
+        e("h3", null, sampleMode ? "DupChecker · Test · 0.21.5" : "DupChecker"),
         sampleMode ? e("p", {className:"pdc-sub"}, tr("Test sample · Removal is simulated · Stash metadata is read-only · ", "Échantillon · Suppression simulée · Métadonnées Stash en lecture seule · "),
           e("a",{href:"/partial-duplicates"},tr("Back to main index", "Retour à l’index principal"))) :
         e("div",{className:"pdc-media"},mediaBtn("video",tr("Videos", "Vidéos")),mediaBtn("image","Images")),
@@ -1745,6 +1750,26 @@
   };
 
   // ---- nav entries ------------------------------------------------------- //
+  // Use Stash's grid and link markup so Ember can style the same entry.
+  function NavEntry({utility}) {
+    const [pref, setPref] = React.useState(getNavPref);
+    React.useEffect(() => {
+      const update = () => setPref(getNavPref());
+      navListeners.add(update);
+      update();
+      return () => navListeners.delete(update);
+    }, []);
+    if (utility) return pref === "menu" ? null : e(NavButton);
+    if (pref === "icon") return null;
+    return e(api.libraries.Bootstrap.Nav.Link, {
+      as: "div", eventKey: ROUTE, className: "col-4 col-sm-3 col-md-2 col-lg-auto"
+    }, e(api.libraries.ReactRouterDOM.NavLink, {
+      to: ROUTE, activeClassName: "active",
+      className: "pdc-menu-link btn minimal p-4 p-xl-2 d-flex d-xl-inline-block flex-column justify-content-between align-items-center",
+      title: tr("Partial Duplicate Checker", "Détecteur de doublons partiels")
+    }, e(Icon, { icon: FA.faClone, className: "nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0" }),
+    e("span", {className: "pdc-menu-label"}, tr("Partial Dup", "Doublons"))));
+  }
   const NavButton = () =>
     e(Button, { className: "nav-utility minimal", title: tr("Partial Duplicate Checker", "Détecteur de doublons partiels"),
       variant: "secondary", onClick: () => navigateTo(ROUTE) }, e(Icon, { icon: FA.faClone }));
@@ -1753,21 +1778,16 @@
   catch (ex) { console.error(`${LOG} register.route failed`, ex); }
   try {
     if (!sampleMode) api.patch.before("MainNavBar.UtilityItems", function (props) {
-      if (getNavPref() === "menu") return [{ children: props.children }];
-      return [{ children: e(React.Fragment, null, props.children, e(NavButton, null)) }];
+      return [{ ...props, children: e(React.Fragment, null, props.children, e(NavEntry, {utility:true})) }];
     });
   } catch (ex) { console.error(`${LOG} navbar patch failed`, ex); }
   try {
     api.patch.before("MainNavBar.MenuItems", function (props) {
       if (sampleMode) return [{children:e(React.Fragment,null,props.children,
         e("a",{href:ROUTE,className:"nav-link pdc-test-link",title:"Isolated review sample"},"DupChecker Test"))}];
-      if (getNavPref() === "icon") return [{ children: props.children }];
-      const link = e("div", { key: "pdc-menu", className: "nav-link pdc-menu-link", role: "button",
-        onClick: () => navigateTo(ROUTE), title: tr("Partial Duplicate Checker", "Détecteur de doublons partiels") },
-        e(Icon, { icon: FA.faClone }), e("span", { className: "pdc-menu-label" }, tr("Partial Dup", "Doublons")));
-      return [{ children: e(React.Fragment, null, props.children, link) }];
+      return [{ ...props, children: e(React.Fragment, null, props.children, e(NavEntry)) }];
     });
   } catch (ex) { console.error(`${LOG} menu patch failed`, ex); }
 
-  console.log(`${LOG} plugin loaded (v0.21.4)`);
+  console.log(`${LOG} plugin loaded (v0.21.5)`);
 })();

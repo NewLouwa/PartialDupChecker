@@ -5,6 +5,10 @@ English · [Français](fr/CHANGELOG.md)
 All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.21.5
+
+- Use the native menu link and keyboard navigation in Stash and Ember. Respect browser and server choices for the menu and toolbar.
+
 ## 0.21.4
 
 - The trash takes an image or a video that has several identical files: all of them move together, or none, and **Restore** brings them all back. The files are listed before you confirm.

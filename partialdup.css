@@ -277,7 +277,6 @@
 .pdc-actions { display: flex; gap: .5rem; margin-top: .75rem; }
 
 /* Main-nav menu entry. */
-.pdc-menu-link { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
 .pdc-menu-label { white-space: nowrap; }
 
 .pdc-vhead { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem; padding:.7rem; }

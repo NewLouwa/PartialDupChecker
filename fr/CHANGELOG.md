@@ -2,6 +2,10 @@
 
 [English](../CHANGELOG.md) · Français
 
+## 0.21.5
+
+- Le lien du menu natif fonctionne au clavier dans Stash et Ember. Les choix du navigateur et du serveur sont respectés pour le menu et la barre d’outils.
+
 ## 0.21.4
 
 - La corbeille accepte une image ou une vidéo qui a plusieurs fichiers identiques : ils partent tous ensemble, ou aucun, et **Restaurer** les remet tous. Leur liste s’affiche avant la confirmation.
